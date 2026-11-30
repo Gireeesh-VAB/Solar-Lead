@@ -1,7 +1,7 @@
 """HTTP face of the obstacle service.
 
   GET  /health   which models are loaded, whether satellite imagery is configured, the active tunables (never the key)
-  POST /detect   {"boundary": <GeoJSON Polygon, lng/lat>}  ->  {"status", "obstacles": [{polygon, confidence, votes, area_m2}], "stats"}
+  POST /detect   {"boundary": <GeoJSON Polygon, lng/lat>}  ->  {"status", "obstacles": [{polygon, confidence, votes, area_m2, shape}], "stats"}
   POST /reload   load the weights folder again (obstacle-training calls this after installing a retrained model)
 
 `stats` shows where detections are lost (raw per model -> after merge -> off-roof -> implausible -> returned), so a roof that "finds nothing"
@@ -58,6 +58,7 @@ def health() -> dict:
             "model_conf": s.model_conf, "imgsz": s.imgsz, "match_iou": s.match_iou, "min_ensemble_score": s.min_ensemble_score,
             "max_zoom": s.max_zoom, "crop_margin": s.crop_margin, "roof_overlap_min": s.roof_overlap_min,
             "min_obstacle_area_m2": s.min_obstacle_area_m2, "max_obstacle_area_fraction": s.max_obstacle_area_fraction,
+            "shape_outlines": s.shape_outlines,
         },
     }
 

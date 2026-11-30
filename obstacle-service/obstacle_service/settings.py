@@ -52,6 +52,8 @@ class Settings:
     min_obstacle_area_m2: float
     max_obstacle_area_fraction: float
     device: str
+    #: Tidy each outline into a circle, square, rectangle or right-angled shape (shapes.py). Off: return what the model drew.
+    shape_outlines: bool
 
     @property
     def imagery_available(self) -> bool:
@@ -79,4 +81,5 @@ def get_settings() -> Settings:
         min_obstacle_area_m2=float(env("OBSTACLE_MIN_AREA_M2", "0.25")),
         max_obstacle_area_fraction=float(env("OBSTACLE_MAX_AREA_FRACTION", "0.5")),
         device=env("OBSTACLE_DEVICE", "cpu"),
+        shape_outlines=env("OBSTACLE_SHAPE_OUTLINES", "1").strip().lower() not in ("0", "false", "no", "off"),
     )

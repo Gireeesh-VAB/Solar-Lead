@@ -36,7 +36,7 @@ def test_detect_returns_obstacles_and_the_stats_trail(monkeypatch, tmp_path):
     body = _client().post("/detect", json={"boundary": _ROOF}).json()
 
     assert body["status"] == "ok" and body["stats"] == {"returned": 1}
-    assert body["obstacles"] == [{"polygon": _ROOF, "confidence": 0.8, "votes": 2, "area_m2": 12.5}]
+    assert body["obstacles"] == [{"polygon": _ROOF, "confidence": 0.8, "votes": 2, "area_m2": 12.5, "shape": "detected"}]
 
 
 def test_detect_explains_a_missing_satellite_view(monkeypatch, tmp_path):

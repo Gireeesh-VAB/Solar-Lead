@@ -10,6 +10,8 @@ Every `*.pt` segmentation model in the model folder runs on the same roof pictur
      edge is clipped to the roof;
   5. what is left must be a plausible obstacle (valid geometry, inside the roof, sensible size).
 
+Between 3 and 4 each merged outline is tidied into a circle, square, rectangle or right-angled shape of the same area (shapes.py).
+
 The ensemble is a UNION: an obstacle one model saw is still reported. (Averaging confidences over the model count silently dropped every
 lone detection under 0.6 - on real roofs that discarded 1-2 of every 3-4 obstacles.) The models are single-class, so nothing is typed.
 """
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -27,12 +30,14 @@ from shapely.geometry import Polygon, shape
 from obstacle_service.geometry import (
     clip_polygon_to_boundary,
     geodesic_area_m2,
+    geometry_to_pixels,
     is_plausible_obstacle,
     mostly_on_roof,
     pixel_polygon_to_geojson,
 )
 from obstacle_service.satellite_frame import Frame, fetch_roof_frame
 from obstacle_service.settings import Settings, get_settings
+from obstacle_service.shapes import shape_outline, wall_angle
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,8 @@ class Obstacle:
     confidence: float
     votes: int
     area_m2: float
+    #: "circle" | "square" | "rectangle" | "right_angled" | "detected" (left as the model drew it)
+    shape: str = "detected"
 
 
 @dataclass
@@ -226,10 +233,18 @@ class Ensemble:
             except Exception:  # noqa: BLE001 - a bad boundary just skips the roof filter and clip
                 roof = None
 
+        walls = None
+        if s.shape_outlines and roof is not None:
+            try:
+                walls = wall_angle(geometry_to_pixels(roof, frame))
+            except Exception:  # noqa: BLE001 - without it each shape simply keeps its own direction
+                logger.warning("could not read the roof's wall direction", exc_info=True)
+
         obstacles: list[Obstacle] = []
         dropped_off_roof = dropped_implausible = 0
         for item in fused:
-            geojson = pixel_polygon_to_geojson(item.polygon, frame)
+            outline, kind = shape_outline(item.polygon, walls) if s.shape_outlines else (item.polygon, "detected")
+            geojson = pixel_polygon_to_geojson(outline, frame, simplify_px=1.0 if kind == "detected" else 0.0)
             if geojson is None:
                 continue
             if roof is not None and s.roof_overlap_min > 0 and not mostly_on_roof(geojson, roof, s.roof_overlap_min):
@@ -244,10 +259,19 @@ class Ensemble:
             ):
                 dropped_implausible += 1
                 continue
-            obstacles.append(Obstacle(polygon=geojson, confidence=round(float(item.score), 4), votes=item.votes, area_m2=round(geodesic_area_m2(shape(geojson)), 2)))
+            obstacles.append(
+                Obstacle(
+                    polygon=geojson,
+                    confidence=round(float(item.score), 4),
+                    votes=item.votes,
+                    area_m2=round(geodesic_area_m2(shape(geojson)), 2),
+                    shape=kind,
+                )
+            )
         stats["dropped_off_roof"] = dropped_off_roof
         stats["dropped_implausible"] = dropped_implausible
         stats["returned"] = len(obstacles)
+        stats["shapes"] = dict(Counter(o.shape for o in obstacles))
         logger.info("obstacle detect: %s", stats)
         return DetectionResult("ok", obstacles, stats)
 

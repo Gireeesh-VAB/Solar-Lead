@@ -10,6 +10,7 @@ roof outline (GeoJSON, lng/lat)
    -> cropped to the roof + 30 % margin and enlarged (up to 4x), as the models were trained
    -> 3 models predict masks (640 px, full-resolution masks)
    -> merge: overlapping outlines are one obstacle, the most confident outline wins, confidence = highest, votes = how many models saw it
+   -> tidy each outline into a clean shape of the same area and centre (see "Clean shapes")
    -> drop outlines that are mostly off the roof (neighbours, trees); clip the ones straddling the edge
    -> drop implausible shapes (not inside the roof, < 0.25 m2, > 50 % of the roof)
    -> obstacles
@@ -21,11 +22,12 @@ roof outline (GeoJSON, lng/lat)
 |---|---|
 | `app.py` | HTTP API: `GET /health`, `POST /detect`, `POST /reload` |
 | `obstacle_service/ensemble.py` | the models, merging, the `detect()` flow, the shared model registry |
+| `obstacle_service/shapes.py` | turns a ragged outline into a circle, square, rectangle or right-angled shape |
 | `obstacle_service/satellite_frame.py` | the Google satellite view + how its pixels map back to lng/lat |
 | `obstacle_service/geometry.py` | pixels -> lng/lat, on-roof test, clipping, plausibility checks |
 | `obstacle_service/settings.py` | every tunable (environment variables / `.env`) |
 | `weights/` | the models: `obstacle_pilot_v1.pt`, `obstacle_combined_v1.pt`, `obstacle_combined_v2.pt` |
-| `tests/` | 36 tests, no network and no weights needed |
+| `tests/` | 54 tests, no network and no weights needed |
 | `scripts/smoke_detect.py` | call a running service on a roof and see where detections were lost |
 | `run.ps1` | start the service on port 8200 |
 
@@ -42,9 +44,25 @@ POST /detect   {"boundary": {"type":"Polygon","coordinates":[[[lng,lat],...]]}, 
 
 `POST /reload` loads the weights folder again (called by `obstacle-training` right after it installs a retrained model, so no restart is needed).
 
-`/detect` answers `{"status": "ok", "obstacles": [{polygon, confidence, votes, area_m2}], "stats": {...}}`. **`stats` is the diagnostic**: raw
+`/detect` answers `{"status": "ok", "obstacles": [{polygon, confidence, votes, area_m2, shape}], "stats": {...}}`. **`stats` is the diagnostic**: raw
 detections per model -> after merge -> dropped off-roof -> dropped implausible -> returned. When a roof "finds nothing", the stage where the
 number falls to zero tells you why. Errors: `422` bad boundary, `503` no models found, `502` no satellite view (missing/!enabled key).
+
+## Clean shapes
+
+A model draws a ragged mask. Each merged outline is replaced by the shape it stands for, keeping its **area and centre**. Tried in order:
+
+| `shape` | When |
+|---|---|
+| `circle` | overlap with a circle >= 0.82 and clearly better than with a rectangle |
+| `square` / `rectangle` | overlap with a rectangle >= 0.80; a square when the short side is >= 85 % of the long one |
+| `right_angled` | straight sides meeting at right angles (L, T ...), overlap >= 0.75 |
+| `square` / `rectangle` | nothing better, and a rectangle overlaps >= 0.75 |
+| `detected` | none of these fits: the model's own outline |
+
+"Overlap" is intersection over union with the detected outline. A shape within 15 degrees of the building's main wall direction is turned
+to follow it. `stats.shapes` counts what came back. The thresholds are at the top of `shapes.py`; `OBSTACLE_SHAPE_OUTLINES=0` switches
+the step off.
 
 ## Tunables (environment or `.env`)
 
@@ -60,6 +78,7 @@ number falls to zero tells you why. Errors: `422` bad boundary, `503` no models 
 | `OBSTACLE_ROOF_OVERLAP_MIN` | **0.3** | share of an outline that must be on the roof. The app used 0.5, which discarded large obstacles that straddle the roof edge (measured: on one real roof 0.5 returned nothing, 0.3 returned the obstacle) |
 | `OBSTACLE_MIN_AREA_M2` / `OBSTACLE_MAX_AREA_FRACTION` | 0.25 / 0.5 | plausibility limits |
 | `OBSTACLE_IMGSZ`, `OBSTACLE_MAX_DET`, `OBSTACLE_DEVICE` | 640 / 50 / cpu | YOLO inference settings |
+| `OBSTACLE_SHAPE_OUTLINES` | 1 | tidy outlines into clean shapes; 0 returns what the model drew |
 
 ## Things worth knowing
 

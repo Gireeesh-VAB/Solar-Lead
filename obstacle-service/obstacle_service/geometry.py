@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 from pyproj import Geod, Transformer
+from shapely.affinity import affine_transform
 from shapely.geometry import Polygon, mapping, shape
+from shapely.ops import transform as shapely_transform
 
 from obstacle_service.satellite_frame import Frame
 
 _GEOD = Geod(ellps="WGS84")
 
 
-def pixel_polygon_to_geojson(poly: Polygon, frame: Frame) -> dict | None:
-    """Pixel-space outline -> GeoJSON Polygon in EPSG:4326, through the frame's own affine transform."""
-    poly = poly.simplify(1.0, preserve_topology=True)
+def pixel_polygon_to_geojson(poly: Polygon, frame: Frame, *, simplify_px: float = 1.0) -> dict | None:
+    """Pixel-space outline -> GeoJSON Polygon in EPSG:4326, through the frame's own affine transform. A mask outline is thinned by
+    `simplify_px`; pass 0 for a clean shape, whose corners must all stay (a small circle would turn into a rough octagon)."""
+    if simplify_px > 0:
+        poly = poly.simplify(simplify_px, preserve_topology=True)
     if poly.is_empty or poly.geom_type != "Polygon":
         return None
     native = [frame.transform * (col, row) for col, row in poly.exterior.coords]
@@ -22,6 +26,15 @@ def pixel_polygon_to_geojson(poly: Polygon, frame: Frame) -> dict | None:
     if ring[0] != ring[-1]:
         ring.append(ring[0])
     return {"type": "Polygon", "coordinates": [ring]}
+
+
+def geometry_to_pixels(geom, frame: Frame):
+    """A lng/lat shapely geometry in the frame's pixel space (the reverse of pixel_polygon_to_geojson)."""
+    if frame.epsg != 4326:
+        to_native = Transformer.from_crs("EPSG:4326", f"EPSG:{frame.epsg}", always_xy=True)
+        geom = shapely_transform(to_native.transform, geom)
+    inverse = ~frame.transform
+    return affine_transform(geom, [inverse.a, inverse.b, inverse.d, inverse.e, inverse.c, inverse.f])
 
 
 def mostly_on_roof(geojson: dict, roof, minimum: float) -> bool:
