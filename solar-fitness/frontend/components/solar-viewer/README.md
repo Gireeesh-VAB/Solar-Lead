@@ -33,6 +33,14 @@ and rack height set in the config pack's `panel_packing` section. Panels on
 sloped parts lie on the slope. A check assessed earlier keeps its old layout
 until the assessment is run again.
 
+## Objects on the roof
+
+An object gets VAB's detailed model only when its outline is a rectangle to
+within 0.1 m (round models also need a nearly square one). Every other outline
+is drawn exactly, as a plain block, and so are staircases and parapets, whose
+models reach past their footprint. The panel layout keeps clear of the outline,
+so a model drawn any larger would run into the panels.
+
 ## Adapter tests (from `frontend/`)
 
     node --test components/solar-viewer/adapter/adapter.test.mjs

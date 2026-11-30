@@ -30,8 +30,17 @@ export const PARAPET_THICKNESS_M = 0.15;
 const RACK_LEG_M = 1.2;
 const FLUSH_LEG_M = 0.1;
 const SQFT_PER_M2 = 10.7639;
-/** An outline filling at least this much of its bounding rectangle is drawn as that rectangle. */
-const RECTANGLE_FILL = 0.85;
+/** An outline gets a detailed model only if no side of its bounding rectangle
+ *  strays further than this from it. Any other outline is drawn exactly, so an
+ *  object never reaches into the panels around it. */
+const RECTANGLE_TOLERANCE_M = 0.1;
+/** Always drawn as their outline: the viewer's model reaches well past its own
+ *  footprint (steps outside a staircase, the long coping of a parapet). */
+const OUTLINE_ONLY = new Set(["staircase", "parapet_structure"]);
+/** Round models, sized from one side, so only a nearly square footprint suits
+ *  them. The value shrinks the model to keep it on that footprint. */
+const ROUND_MODEL_SCALE: Record<string, number> = { water_tank: 1, tree: 1 / 1.1 };
+const NEARLY_SQUARE = 0.85;
 const SLOPED_DEG = 10;
 const MISALIGNED_DEG = 10;
 
@@ -88,6 +97,42 @@ function polygonArea(points: { x: number; y: number }[]): number {
     twice += p.x * q.y - q.x * p.y;
   });
   return Math.abs(twice) / 2;
+}
+
+type Point = { x: number; y: number };
+
+function distanceToOutline(p: Point, outline: Point[]): number {
+  return Math.min(
+    ...outline.map((a, i) => {
+      const b = outline[(i + 1) % outline.length];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const along = ((p.x - a.x) * dx + (p.y - a.y) * dy) / Math.max(dx * dx + dy * dy, 1e-12);
+      const t = Math.min(1, Math.max(0, along));
+      return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+    }),
+  );
+}
+
+/** True when every side of the rectangle runs along the outline. */
+function isRectangle(outline: Point[], rect: ReturnType<typeof orientedBoundingRect>): boolean {
+  const turn = (rect.rotationDeg * Math.PI) / 180;
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => {
+    const x = (u * rect.width) / 2;
+    const y = (v * rect.length) / 2;
+    return {
+      x: rect.cx + x * Math.cos(turn) - y * Math.sin(turn),
+      y: rect.cy + x * Math.sin(turn) + y * Math.cos(turn),
+    };
+  });
+  return corners.every((a, i) => {
+    const b = corners[(i + 1) % 4];
+    const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / RECTANGLE_TOLERANCE_M) || 1;
+    return Array.from({ length: steps }, (_, step) => ({
+      x: a.x + ((b.x - a.x) * step) / steps,
+      y: a.y + ((b.y - a.y) * step) / steps,
+    })).every((p) => distanceToOutline(p, outline) <= RECTANGLE_TOLERANCE_M);
+  });
 }
 
 /** One wall along each edge of the roof outline, standing on the roof. */
@@ -170,18 +215,24 @@ function toObstacle(
   if (obstacle.polygon.length < 3) return null;
   const local = toLocalMeters(obstacle.polygon, origin);
   const rect = orientedBoundingRect(local);
-  const filled = polygonArea(local) / Math.max(rect.width * rect.length, 1e-6);
-  const asRectangle = filled >= RECTANGLE_FILL;
+  const type = vabObstacleType(obstacle.type);
+  const roundScale = ROUND_MODEL_SCALE[type];
+  const shorter = Math.min(rect.width, rect.length);
+  const asModel =
+    !OUTLINE_ONLY.has(type) &&
+    (roundScale === undefined || shorter >= NEARLY_SQUARE * Math.max(rect.width, rect.length)) &&
+    isRectangle(local, rect);
+  const side = asModel && roundScale !== undefined ? shorter * roundScale : null;
   return {
     id: obstacle.id,
     design_id: DESIGN_ID,
     roof_id: ROOF_ID,
-    type: vabObstacleType(obstacle.type),
-    geometry: asRectangle ? toLatLng([{ x: rect.cx, y: rect.cy }], origin)[0] : obstacle.polygon,
+    type,
+    geometry: asModel ? toLatLng([{ x: rect.cx, y: rect.cy }], origin)[0] : obstacle.polygon,
     height: obstacle.heightM,
-    width: rect.width,
-    length: rect.length,
-    rotation_deg: asRectangle ? rect.rotationDeg : 0,
+    width: side ?? rect.width,
+    length: side ?? rect.length,
+    rotation_deg: asModel ? rect.rotationDeg : 0,
     clearance_m: 0,
     source: "manual",
     is_confirmed: true,

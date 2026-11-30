@@ -177,6 +177,47 @@ test("a rectangular obstacle becomes centre, size and turn; an odd one keeps its
   assert.equal(odd.rotation_deg, 0);
 });
 
+const box = (w, l) => [[0, 0], [w, 0], [w, l], [0, l]];
+const drawn = (type, points) =>
+  toViewerModel(context({ obstacles: [{ id: "o", type, heightM: 2, polygon: ll(points) }] }), 8)
+    .obstacles[0];
+
+test("a detected outline with rounded corners is drawn exactly, not as a bigger box", () => {
+  // 7 x 6 m with the corners cut back 1.2 m: fills most of its box, yet the
+  // box's corners stand well clear of it.
+  const rounded = [[1.2, 0], [5.8, 0], [7, 1.2], [7, 4.8], [5.8, 6], [1.2, 6], [0, 4.8], [0, 1.2]];
+  const obstacle = drawn("lift_room", rounded);
+  assert.ok(Array.isArray(obstacle.geometry));
+  assert.equal(obstacle.geometry.length, rounded.length);
+});
+
+test("an outline with a deep notch is not filled in", () => {
+  const notched = [[0, 0], [4, 0], [4, 4], [2.2, 4], [2.2, 2], [1.8, 2], [1.8, 4], [0, 4]];
+  assert.ok(Array.isArray(drawn("hvac_unit", notched).geometry));
+});
+
+test("a nearly exact rectangle still gets its detailed model", () => {
+  const wobbly = [[0, 0], [1.5, 0.04], [3, 0], [3, 2], [0, 2]];
+  assert.ok(!Array.isArray(drawn("lift_room", wobbly).geometry));
+});
+
+test("staircases and parapets keep their outline even when rectangular", () => {
+  for (const type of ["staircase", "parapet"]) {
+    assert.ok(Array.isArray(drawn(type, box(4, 3)).geometry), type);
+  }
+});
+
+test("round models are used only on a nearly square footprint, and stay on it", () => {
+  assert.ok(Array.isArray(drawn("water_tank", box(3, 1.5)).geometry));
+  assert.ok(Array.isArray(drawn("tree", box(1, 4)).geometry));
+  const tank = drawn("water_tank", box(2, 1.8));
+  assert.ok(!Array.isArray(tank.geometry));
+  close(tank.width, 1.8, 0.02, "tank width");
+  close(tank.length, 1.8, 0.02, "tank length");
+  // The tree's crown reaches 10% past the size it is given.
+  close(drawn("tree", box(3, 3)).width * 1.1, 3, 0.02, "tree crown");
+});
+
 test("obstacle type names are translated", () => {
   const pairs = {
     hvac_unit: "hvac", solar_water_heater: "solar_heater", parapet: "parapet_structure",
