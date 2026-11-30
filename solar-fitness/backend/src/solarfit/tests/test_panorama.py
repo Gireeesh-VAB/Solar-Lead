@@ -36,7 +36,7 @@ from solarfit.engine.panorama import (
     build_scene_geometry,
     generate_panorama,
 )
-from solarfit.packs.config_pack import get_panorama_build_params
+from solarfit.packs.config_pack import get_panorama_build_params, get_rack_front_leg_m
 
 WEST, SOUTH, EAST, NORTH = 78.4860, 17.3845, 78.4874, 17.3855
 WIDTH_PX, HEIGHT_PX = 60, 60
@@ -394,6 +394,35 @@ def test_build_scene_geometry_sloped_panels_get_no_mounting_legs():
 
     assert result.status == "ok"
     assert result.mounting is None
+
+
+def test_build_scene_geometry_racked_panels_stand_on_upright_legs():
+    """A panel with no roof segment stands on a rack: low edge at the rack
+    height, nothing dipping into the roof, and legs from the roof up to it."""
+    boundary = _boundary_covering_center_quarter()
+    dsm_bytes = _make_synthetic_dsm()
+    layout = _app_packed_panel_layout_with_tilt(1, tilt_deg=15.0)
+    layout["panels"][0]["segmentIndex"] = None
+    flush = _app_packed_panel_layout_with_tilt(1, tilt_deg=0.0)
+
+    with _patch_dsm_fetch(dsm_bytes):
+        racked = build_scene_geometry(boundary, panel_layout=layout)
+        lying = build_scene_geometry(boundary, panel_layout=flush)
+
+    clearance = get_panorama_build_params()["panel_clearance_m"]
+    rack = get_rack_front_leg_m()
+    low_racked = min(v[2] for v in racked.panels.vertices)
+    low_flush = min(v[2] for v in lying.panels.vertices)
+    # Same spot on the same roof: the racked panel's low edge is higher by
+    # the difference between the two mounting heights.
+    assert low_racked - low_flush == pytest.approx(rack - clearance, abs=0.1)
+
+    assert racked.mounting is not None
+    leg_z = [v[2] for v in racked.mounting.vertices]
+    roof_under = low_flush - clearance
+    assert min(leg_z) == pytest.approx(roof_under, abs=0.1)
+    assert max(leg_z) <= max(v[2] for v in racked.panels.vertices) + 0.01
+    assert max(leg_z) >= low_racked
 
 
 def test_build_scene_geometry_no_panel_layout_means_no_panels():

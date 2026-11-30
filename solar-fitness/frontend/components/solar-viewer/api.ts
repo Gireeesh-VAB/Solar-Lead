@@ -14,6 +14,8 @@ export interface ViewerContext {
     segmentIndex: number | null;
   }[];
   panelWatts: number | null;
+  /** Height of a racked panel's low edge above the roof. */
+  rackFrontLegM: number | null;
 }
 
 export interface BuildingHeight {

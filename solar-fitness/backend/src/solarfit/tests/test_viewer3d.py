@@ -12,6 +12,7 @@ from solarfit.config import get_settings
 from solarfit.db import get_session
 from solarfit.engine.panorama import build_scene_geometry
 from solarfit.main import app
+from solarfit.packs import config_pack
 from solarfit.providers.solar_api import MaskVectorization, SolarApiResult
 from solarfit.routers import app_viewer3d
 from solarfit.tests.test_panorama import (
@@ -132,6 +133,7 @@ def test_viewer_context_gives_outline_obstacle_heights_and_panels(client, auth, 
     assert len(body["panels"]) == 1
     assert body["panels"][0]["tiltDeg"] == 15 and body["panels"][0]["segmentIndex"] is None
     assert body["panelWatts"] == 400
+    assert body["rackFrontLegM"] == config_pack.get_rack_front_leg_m()
 
 
 def test_measured_height_is_looked_up_once(client, auth, check_id):

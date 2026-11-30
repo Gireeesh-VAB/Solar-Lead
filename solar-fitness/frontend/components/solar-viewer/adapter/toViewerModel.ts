@@ -12,6 +12,7 @@ import type {
   SolarDesignObstacle,
   SolarDesignPanel,
   SolarDesignRoof,
+  SolarDesignRoofWall,
 } from "../vab/types";
 import type { DayTimeline, RoofHeatmap } from "@/components/shadow-analysis/api";
 import type { ViewerContext } from "../api";
@@ -20,8 +21,13 @@ const ROOF_ID = "roof";
 const DESIGN_ID = "check";
 /** The viewer draws the roof slab at least this thick, on top of `elevation`. */
 const SLAB_M = 0.15;
-/** Height of a panel's low edge above the roof: on tilted racks / lying on a roof plane. */
-const RACK_LEG_M = 0.3;
+/** The parapet wall drawn round every roof. A typical size: the check's data
+ *  does not say how high or thick the real one is. */
+export const PARAPET_HEIGHT_M = 1.0;
+export const PARAPET_THICKNESS_M = 0.15;
+/** Height of a panel's low edge above the roof: on tilted racks (the backend
+ *  says how high; this stands in if it does not) / lying on a roof plane. */
+const RACK_LEG_M = 1.2;
 const FLUSH_LEG_M = 0.1;
 const SQFT_PER_M2 = 10.7639;
 /** An outline filling at least this much of its bounding rectangle is drawn as that rectangle. */
@@ -84,6 +90,36 @@ function polygonArea(points: { x: number; y: number }[]): number {
   return Math.abs(twice) / 2;
 }
 
+/** One wall along each edge of the roof outline, standing on the roof. */
+function toParapetWalls(
+  boundary: ViewerContext["boundary"],
+  local: { x: number; y: number }[],
+): SolarDesignRoofWall[] {
+  // +1 when the corners run anticlockwise, which decides which side is outside.
+  const twiceArea = local.reduce((sum, p, i) => {
+    const q = local[(i + 1) % local.length];
+    return sum + p.x * q.y - q.x * p.y;
+  }, 0);
+  const winding = twiceArea >= 0 ? 1 : -1;
+  return local.map((p, i) => {
+    const next = (i + 1) % local.length;
+    const dx = local[next].x - p.x;
+    const dy = local[next].y - p.y;
+    return {
+      id: `parapet-${i}`,
+      roof_id: ROOF_ID,
+      edge_index: i,
+      start_point: boundary[i],
+      end_point: boundary[next],
+      length_m: Math.hypot(dx, dy),
+      azimuth_deg: mod360((Math.atan2(winding * dy, -winding * dx) * 180) / Math.PI),
+      height_m: PARAPET_HEIGHT_M,
+      thickness_m: PARAPET_THICKNESS_M,
+      wall_type: "parapet",
+    };
+  });
+}
+
 /** One packed panel. Position, size and direction follow the drawn outline:
  *  corner 0 to corner 1 runs along the slope, and the end nearer the stated
  *  azimuth is the low one. */
@@ -92,6 +128,7 @@ function toPanel(
   index: number,
   origin: { lat: number; lng: number },
   watts: number,
+  rackLegM: number,
 ): { panel: SolarDesignPanel; facing: number; misaligned: boolean } | null {
   const [c0, c1, c2, c3] = toLocalMeters(panel.corners.slice(0, 4), origin);
   const slope = { x: c1.x - c0.x, y: c1.y - c0.y };
@@ -121,6 +158,7 @@ function toPanel(
       is_manual: false,
       width_m: width,
       height_m: planLength / Math.max(Math.cos((tilt * Math.PI) / 180), 0.1),
+      front_leg_m: panel.segmentIndex === null ? rackLegM : FLUSH_LEG_M,
     },
   };
 }
@@ -154,9 +192,11 @@ function toObstacle(
 export function toViewerModel(context: ViewerContext, buildingHeightM: number): ViewerModel | null {
   if (context.status !== "ok" || context.boundary.length < 3) return null;
   const origin = polygonCentroidLatLng(context.boundary);
+  const roofLocal = toLocalMeters(context.boundary, origin);
   const watts = context.panelWatts ?? 0;
+  const rackLegM = context.rackFrontLegM ?? RACK_LEG_M;
   const built = context.panels
-    .map((panel, i) => toPanel(panel, i, origin, watts))
+    .map((panel, i) => toPanel(panel, i, origin, watts, rackLegM))
     .filter((p): p is NonNullable<typeof p> => p !== null);
 
   const racked = context.panels.some((p) => p.segmentIndex === null);
@@ -169,8 +209,15 @@ export function toViewerModel(context: ViewerContext, buildingHeightM: number): 
   if (context.panels.some((p) => p.segmentIndex !== null && p.tiltDeg > SLOPED_DEG)) {
     notes.push("Sloped roof parts are drawn as one flat roof, with each panel at its real tilt and direction.");
   }
+  // A nearly flat panel tied to a roof segment comes from the earlier packing;
+  // flat roofs now get racks.
+  const oldFlat = context.panels.filter((p) => p.segmentIndex !== null && p.tiltDeg <= SLOPED_DEG).length;
   const misaligned = built.filter((p) => p.misaligned).length;
-  if (misaligned) {
+  if (oldFlat) {
+    notes.push(
+      `${oldFlat} panel(s) were laid out lying on the roof by an earlier version. Run the assessment again to stand them on raised racks facing south.`,
+    );
+  } else if (misaligned) {
     notes.push(
       `${misaligned} panel(s) were laid out at the wrong angle by an earlier version. Run the assessment again to correct them.`,
     );
@@ -182,11 +229,14 @@ export function toViewerModel(context: ViewerContext, buildingHeightM: number): 
       design_id: DESIGN_ID,
       roof_section: "Roof",
       polygon: context.boundary,
-      area_sqft: polygonArea(toLocalMeters(context.boundary, origin)) * SQFT_PER_M2,
+      area_sqft: polygonArea(roofLocal) * SQFT_PER_M2,
       azimuth: panelAzimuthDeg,
       tilt: 0,
       elevation: Math.max(0.5, buildingHeightM - SLAB_M),
+      // Stays 0: the viewer also uses this as the roof slab's thickness. The
+      // wall itself comes from `walls`.
       parapet_height_m: 0,
+      walls: toParapetWalls(context.boundary, roofLocal),
       sort_order: 0,
       roof_type: "flat_rcc",
     },
@@ -198,7 +248,7 @@ export function toViewerModel(context: ViewerContext, buildingHeightM: number): 
     panelHeightM: median(built.map((p) => p.panel.height_m!), 1.879),
     latitude: origin.lat,
     panelAzimuthDeg,
-    structureHeightM: racked ? RACK_LEG_M : FLUSH_LEG_M,
+    structureHeightM: racked ? rackLegM : FLUSH_LEG_M,
     notes,
   };
 }

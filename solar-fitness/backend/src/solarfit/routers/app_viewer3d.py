@@ -60,6 +60,8 @@ class ViewerContextOut(_CamelModel):
     obstacles: list[ViewerObstacleOut] = Field(default_factory=list)
     panels: list[ViewerPanelOut] = Field(default_factory=list)
     panel_watts: float | None = None
+    #: Height of a racked panel's low edge above the roof.
+    rack_front_leg_m: float | None = None
 
 
 class BuildingHeightOut(_CamelModel):
@@ -130,6 +132,7 @@ def get_viewer_context(
         obstacles=obstacles,
         panels=panels,
         panel_watts=layout.get("panelWatts"),
+        rack_front_leg_m=config_pack.get_rack_front_leg_m(),
     )
 
 

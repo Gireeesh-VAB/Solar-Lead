@@ -40,6 +40,7 @@ repositories.calibration (this person's own modules).
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -49,6 +50,7 @@ from pyproj import Transformer
 from shapely.geometry import shape as shapely_shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform as shapely_transform
+from shapely.ops import unary_union
 
 from solarfit import __version__ as engine_version
 from solarfit.auth import current_org
@@ -372,6 +374,73 @@ def _segment_polygon_metric(segment: dict, usable_roof: UsableRoof):
     return intersection
 
 
+#: Hairline seams between neighbouring flat boxes narrower than twice this are
+#: closed, so a panel may sit across them.
+_SEAM_CLOSE_M = 0.02
+
+
+@dataclass(frozen=True)
+class _RoofPlane:
+    """One area to pack panels into, with the way those panels will stand."""
+
+    score: float
+    polygon: BaseGeometry
+    azimuth_deg: float
+    tilt_deg: float
+    #: The roof segment the panels lie flush on; None for panels on racks.
+    segment_index: int | None
+
+
+def _roof_planes(
+    segments: list[dict], segment_polygons_metric: list, usable_roof: UsableRoof
+) -> list[_RoofPlane]:
+    """Building Insights' roof segments turned into packing areas, best first.
+
+    A sloped segment is one area: its panels lie on it, with its own pitch and
+    direction. Segments that are as good as flat do not decide which way their
+    panels face. They are joined into one area, packed on racks at the config
+    pack's tilt and direction (towards the sun), so the rows share one grid and
+    one spacing.
+    """
+    settings = config_pack.get_panel_packing_params()
+    flat_max_pitch = float(settings["flat_roof_max_pitch_deg"])
+    planes: list[_RoofPlane] = []
+    flat: list[int] = []
+    for index, segment in enumerate(segments):
+        azimuth, pitch = segment.get("azimuthDegrees"), segment.get("pitchDegrees")
+        polygon = segment_polygons_metric[index]
+        if azimuth is None or pitch is None or polygon is None:
+            continue
+        if float(pitch) <= flat_max_pitch:
+            flat.append(index)
+        else:
+            planes.append(
+                _RoofPlane(
+                    _segment_quality_score(segment), polygon, float(azimuth), float(pitch), index
+                )
+            )
+
+    if flat:
+        azimuth = float(settings["default_azimuth_deg"])
+        tilt = float(settings["default_tilt_deg"])
+        joined = (
+            unary_union([segment_polygons_metric[i] for i in flat])
+            .buffer(_SEAM_CLOSE_M, join_style="mitre")
+            .buffer(-_SEAM_CLOSE_M, join_style="mitre")
+            .intersection(usable_roof.polygon_metric)
+        )
+        # Ranked by the sunniest flat segment, as the racks will stand.
+        score = max(
+            _segment_quality_score(
+                {**segments[i], "azimuthDegrees": azimuth, "pitchDegrees": tilt}
+            )
+            for i in flat
+        )
+        planes.append(_RoofPlane(score, joined, azimuth, tilt, None))
+
+    return sorted(planes, key=lambda plane: plane.score, reverse=True)
+
+
 def _metric_polygon_to_wgs84_ring(geom: BaseGeometry, epsg: int) -> list[list[float]] | None:
     """A projected-CRS polygon -> a single (lng, lat) exterior ring, for
     drawing on a map. Same reprojection pattern as engine/panel_packing.py
@@ -451,10 +520,11 @@ def _pack_panel_layout(
     (CON-07: a bigger roof is not license to install a bigger system than
     the customer asked for).
 
-    Every Building Insights roof plane (roofSegmentStats) is packed
+    Every sloped Building Insights roof plane (roofSegmentStats) is packed
     independently against ITS OWN tilt/azimuth and its own share of the
-    usable polygon (see _segment_polygon_metric()) — never one shared
-    orientation forced across the whole roof. Planes are filled
+    usable polygon (see _segment_polygon_metric()), because panels lie
+    flush on it. Flat planes are packed together as one area of panels on
+    racks facing the sun (see _roof_planes()). Areas are filled
     best-first (see _segment_quality_score()) until the target capacity
     is reached, so a shaded or badly-oriented plane is never preferred
     over a better one just because it happened to be packed first. Each
@@ -561,9 +631,7 @@ def _pack_panel_layout(
         ]
     }
 
-    ranked_indices = sorted(
-        range(len(segments)), key=lambda i: _segment_quality_score(segments[i]), reverse=True
-    )
+    planes = _roof_planes(segments, segment_polygons_metric, usable_roof)
 
     target_watts_remaining = capacity.recommended_kwp * 1000.0
     combined_panels: list[dict] = []
@@ -580,17 +648,10 @@ def _pack_panel_layout(
     total_panels_intersecting_obstacles = 0
     claimed_roof_metric: BaseGeometry | None = None
 
-    for index in ranked_indices:
+    for plane in planes:
         if target_watts_remaining <= 0:
             break
-        segment = segments[index]
-        azimuth, tilt = segment.get("azimuthDegrees"), segment.get("pitchDegrees")
-        if azimuth is None or tilt is None:
-            continue
-
-        segment_polygon = segment_polygons_metric[index]
-        if segment_polygon is None:
-            continue
+        segment_polygon = plane.polygon
 
         # Google gives each plane only an axis-aligned bounding box, and
         # those boxes overlap one another. Packing each plane against its
@@ -614,8 +675,8 @@ def _pack_panel_layout(
             full_layout = panel_packing.pack_panels_best_orientation(
                 segment_polygon,
                 latitude_deg=lat,
-                tilt_deg=float(tilt),
-                azimuth_deg=float(azimuth),
+                tilt_deg=plane.tilt_deg,
+                azimuth_deg=plane.azimuth_deg,
                 **panel_kwargs,
             )
             selected = panel_packing.select_for_target_capacity(
@@ -624,7 +685,11 @@ def _pack_panel_layout(
             rings = panel_packing.to_wgs84_rings(selected, usable_roof.epsg)
         except Exception:
             logger.warning(
-                "Panel packing failed for segment %d at (%s, %s)", index, lat, lng, exc_info=True
+                "Panel packing failed for segment %s at (%s, %s)",
+                "flat" if plane.segment_index is None else plane.segment_index,
+                lat,
+                lng,
+                exc_info=True,
             )
             continue
 
@@ -653,7 +718,7 @@ def _pack_panel_layout(
         combined_panels.extend(
             {
                 "corners": [list(point) for point in ring],
-                "segmentIndex": index,
+                "segmentIndex": plane.segment_index,
                 "azimuthDeg": selected.azimuth_deg,
                 "tiltDeg": selected.tilt_deg,
             }

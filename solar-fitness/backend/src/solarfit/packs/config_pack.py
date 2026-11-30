@@ -209,6 +209,11 @@ def get_panel_packing_params(*, pack: str = "rooftop_v1") -> dict:
     return dict(load_pack(pack)["panel_packing"])
 
 
+def get_rack_front_leg_m(*, pack: str = "rooftop_v1") -> float:
+    """Height of a racked panel's low edge above a flat roof, metres."""
+    return float(load_pack(pack)["panel_packing"]["rack_front_leg_m"])
+
+
 def get_roof_mask_params(*, pack: str = "rooftop_v1") -> dict:
     """GEO-04's real-outline upgrade — tuning for vectorising the Solar
     API building mask into a roof polygon (providers/solar_api.py::

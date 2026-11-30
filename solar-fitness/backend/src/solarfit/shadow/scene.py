@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from shapely.geometry import Polygon, shape
 
+from solarfit.packs import config_pack
 from solarfit.shadow import settings
 from solarfit.shadow.geometry import Prism
 
@@ -139,7 +140,7 @@ def _panel_from_layout(index: int, entry: dict, scene: ShadowScene) -> tuple[Sce
         return None
 
     racked = entry.get("segmentIndex") is None
-    base = settings.RACK_FRONT_LEG_M if racked else settings.FLUSH_CLEARANCE_M
+    base = config_pack.get_rack_front_leg_m() if racked else settings.FLUSH_CLEARANCE_M
     rise = run * math.tan(math.radians(min(tilt_deg, 60.0))) if racked else 0.0
 
     corner = np.array([*plan[low[0]], base])

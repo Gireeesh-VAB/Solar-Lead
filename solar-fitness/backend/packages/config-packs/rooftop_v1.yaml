@@ -296,11 +296,18 @@ panel_packing:
   # A walkway wide enough to carry a panel down.
   maintenance_path_m: 0.90
   rows_between_paths: 4
-  # Used only when the roof segment reports no pitch/azimuth of its own.
+  # How panels stand on a flat roof, and where the roof does not say.
   # 15 degrees suits Hyderabad's latitude; south-facing is optimal in the
   # northern hemisphere.
   default_tilt_deg: 15.0
   default_azimuth_deg: 180.0
+  # A roof segment pitched no more than this counts as flat: its panels stand
+  # on racks at the tilt and direction above, not at the segment's own. A
+  # steeper segment's panels lie flush on it.
+  flat_roof_max_pitch_deg: 10.0
+  # Height of a racked panel's low edge above the roof. Used by the 3D views
+  # and the shadow analysis.
+  rack_front_leg_m: 1.2
 
 # GEO-04's real-outline upgrade — vectorising the Solar API building mask
 # (dataLayers maskUrl, a 0.1m-resolution binary raster) into a roof

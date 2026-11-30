@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { getDayTimeline, getRoofHeatmap } from "@/components/shadow-analysis/api";
-import { toViewerHeatmap, toViewerModel, toViewerTimeline } from "./adapter/toViewerModel";
+import { PARAPET_HEIGHT_M, toViewerHeatmap, toViewerModel, toViewerTimeline } from "./adapter/toViewerModel";
 import { getBuildingHeight, getViewerContext } from "./api";
 import { ViewerBoundary } from "./ViewerBoundary";
 
@@ -137,6 +137,10 @@ function Viewer({ checkId, fallback }: { checkId: string; fallback: ReactNode })
           <li key={note}>{note}</li>
         ))}
         {height.data?.source !== "measured" && <li>The building height is a typical value, not a measurement.</li>}
+        <li>
+          The wall round the roof is drawn {PARAPET_HEIGHT_M} m high on every building. It is not measured, and
+          the heat map and shade figures do not count its shadow.
+        </li>
         <li>
           Windows, doors and other building details are decoration. Object shapes and heights are typical values
           for their type. Times are solar time.

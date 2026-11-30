@@ -397,6 +397,8 @@ export interface SolarDesignPanel {
   /** Solar-Lead: this panel's own size, metres. Absent = the viewer-wide panel size. */
   width_m?: number;
   height_m?: number;
+  /** Solar-Lead: height of this panel's low edge above the roof, metres. Absent = the viewer-wide structure height. */
+  front_leg_m?: number;
 }
 
 /** A group of panels (rows x panels-per-row) placed, moved, rotated and duplicated as one object — Sprint 3 of the Design Studio V2 roadmap. */

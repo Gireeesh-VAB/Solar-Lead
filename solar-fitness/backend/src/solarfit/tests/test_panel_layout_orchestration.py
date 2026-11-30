@@ -12,6 +12,8 @@ azimuth and its own share of the usable polygon, best-performing plane
 first — never one shared orientation forced across the whole roof.
 """
 
+from itertools import pairwise
+
 import pytest
 from pyproj import Transformer
 from shapely.geometry import box as shapely_box
@@ -405,10 +407,10 @@ def test_two_segments_are_both_packed_each_with_its_own_orientation(make_site, m
     usable_roof = compute_usable_roof(site)
     assert usable_roof.polygon_metric is not None
 
-    # Two disjoint halves of the 40x40 roof, each its own plane, distinct
-    # azimuths. A large target so both segments actually get filled.
+    # Two disjoint halves of the 40x40 roof, each its own sloped plane,
+    # distinct azimuths. A large target so both segments actually get filled.
     segments = [
-        _segment(azimuth=90.0, pitch=10.0, bbox_side_m=20.0, offset_x=0.0, offset_y=0.0),
+        _segment(azimuth=90.0, pitch=20.0, bbox_side_m=20.0, offset_x=0.0, offset_y=0.0),
         _segment(azimuth=270.0, pitch=25.0, bbox_side_m=20.0, offset_x=20.0, offset_y=20.0),
     ]
     capacity = make_capacity(recommended_kwp=100.0)
@@ -442,6 +444,93 @@ def test_two_segments_are_both_packed_each_with_its_own_orientation(make_site, m
     # here since a real overlapping plane was packed.
     assert roof_segments["primaryPlaneOverlapM2"] is not None
     assert roof_segments["primaryPlaneOverlapM2"] > 0
+
+
+def _footprints(layout, usable_roof):
+    to_utm = Transformer.from_crs("EPSG:4326", f"EPSG:{usable_roof.epsg}", always_xy=True).transform
+    from shapely.geometry import Polygon
+
+    return [transform(to_utm, Polygon(panel["corners"])) for panel in layout["panels"]]
+
+
+def _pack(monkeypatch, make_site, make_capacity, segments, *, side_m=20.0, kwp=10_000.0):
+    usable_roof = compute_usable_roof(make_site(boundary=_square_4326(side_m)))
+    monkeypatch.setattr(
+        router_module, "fetch_building_insights", lambda lat, lng: _insights(segments=segments)
+    )
+    layout, roof_segments, _warning = router_module._pack_panel_layout(
+        usable_roof, make_capacity(recommended_kwp=kwp), _ORIGIN_LAT, _ORIGIN_LON
+    )
+    return layout, roof_segments, usable_roof
+
+
+@pytest.mark.parametrize("pitch", [0.0, 5.0, 10.0])
+def test_a_flat_roof_gets_racked_panels_facing_the_sun_not_the_segments_own_way(
+    make_site, make_capacity, monkeypatch, pitch
+):
+    layout, roof_segments, usable_roof = _pack(
+        monkeypatch, make_site, make_capacity,
+        [_segment(azimuth=108.0, pitch=pitch, bbox_side_m=20.0)],
+    )
+
+    params = router_module.config_pack.get_panel_packing_params()
+    assert layout["panelCount"] > 0
+    for panel in layout["panels"]:
+        assert panel["segmentIndex"] is None  # on racks, not lying on a plane
+        assert panel["azimuthDeg"] == params["default_azimuth_deg"]
+        assert panel["tiltDeg"] == params["default_tilt_deg"]
+    # Corner 0 -> 1 runs up the slope: due north for a south-facing panel.
+    for footprint in _footprints(layout, usable_roof):
+        (x0, y0), (x1, y1) = list(footprint.exterior.coords)[:2]
+        assert y1 > y0 and abs(x1 - x0) < 0.02
+    assert layout["validation"]["panelsOutsideRoof"] == 0
+    # The estimate downstream uses the way the panels really stand, while
+    # the roof's own description stays as Google reported it.
+    assert roof_segments["primaryTiltDeg"] == params["default_tilt_deg"]
+    assert roof_segments["primaryAzimuthDeg"] == params["default_azimuth_deg"]
+    assert roof_segments["segments"][0]["azimuthDeg"] == 108.0
+    assert roof_segments["segments"][0]["pitchDeg"] == pitch
+
+
+def test_neighbouring_flat_segments_share_one_set_of_rows(make_site, make_capacity, monkeypatch):
+    """Two halves of one flat roof, reported as two segments, must not get two
+    grids: rows would sit too close across the join and shade each other."""
+    halves = [
+        _segment(azimuth=90.0, pitch=3.0, bbox_side_m=12.0, offset_x=0.0, offset_y=0.0),
+        _segment(azimuth=250.0, pitch=6.0, bbox_side_m=12.0, offset_x=0.0, offset_y=8.0),
+    ]
+    whole = [_segment(azimuth=180.0, pitch=3.0, bbox_side_m=20.0)]
+
+    split_layout, _s, usable_roof = _pack(monkeypatch, make_site, make_capacity, halves)
+    whole_layout, _s, _u = _pack(monkeypatch, make_site, make_capacity, whole)
+
+    footprints = _footprints(split_layout, usable_roof)
+    for i, first in enumerate(footprints):
+        for second in footprints[i + 1 :]:
+            assert first.intersection(second).area < 0.01
+    # Row positions (southern edges) differ by at least a whole row pitch.
+    rows = sorted({round(f.bounds[1], 1) for f in footprints})
+    assert min(b - a for a, b in pairwise(rows)) > 1.0
+    assert split_layout["panelCount"] <= whole_layout["panelCount"]
+
+
+def test_flat_and_sloped_parts_of_one_roof_are_each_laid_their_own_way(
+    make_site, make_capacity, monkeypatch
+):
+    segments = [
+        _segment(azimuth=100.0, pitch=4.0, bbox_side_m=20.0),
+        _segment(azimuth=270.0, pitch=25.0, bbox_side_m=20.0, offset_x=20.0, offset_y=20.0),
+    ]
+    layout, _s, usable_roof = _pack(
+        monkeypatch, make_site, make_capacity, segments, side_m=40.0
+    )
+
+    ways = {(p["segmentIndex"], p["azimuthDeg"], p["tiltDeg"]) for p in layout["panels"]}
+    assert ways == {(None, 180.0, 15.0), (1, 270.0, 25.0)}
+    footprints = _footprints(layout, usable_roof)
+    for i, first in enumerate(footprints):
+        for second in footprints[i + 1 :]:
+            assert first.intersection(second).area < 0.01
 
 
 def test_metric_polygon_to_wgs84_ring_degrades_on_a_multipolygon():

@@ -17,6 +17,22 @@ Plugged in by `components/panorama/Scene3DSection.tsx` (customer result page
 and admin review). Set `NEXT_PUBLIC_VIEWER_3D=classic` to use only the older
 view.
 
+## Parapet wall
+
+Every roof is drawn with a wall along each edge, 1 m high and 0.15 m thick
+(`PARAPET_HEIGHT_M` and `PARAPET_THICKNESS_M` in `adapter/toViewerModel.ts`).
+These are typical sizes, not measurements. The wall casts shadows in the 3D
+view, but the backend's heat map and shade figures do not include it.
+
+## Panels
+
+The viewer draws the saved layout; it does not arrange panels itself. On flat
+roof parts the assessment packs them on racks facing south
+(`backend/.../routers/assessments.py::_roof_planes`), with the tilt, direction
+and rack height set in the config pack's `panel_packing` section. Panels on
+sloped parts lie on the slope. A check assessed earlier keeps its old layout
+until the assessment is run again.
+
 ## Adapter tests (from `frontend/`)
 
     node --test components/solar-viewer/adapter/adapter.test.mjs
@@ -36,7 +52,8 @@ newer copy is brought in):
 1. `components/RoofDesigner3D.tsx`: the VAB server call for the satellite
    picture is removed; only `SatelliteFetcherContext` supplies it.
 2. `types.ts` and `RoofDesigner3D.tsx`: a panel may carry its own `width_m`
-   and `height_m` (portrait and landscape can be mixed).
+   and `height_m` (portrait and landscape can be mixed) and `front_leg_m`
+   (racked and flush panels can be mixed).
 3. `RoofDesigner3D.tsx`: with `readOnly`, the Orbit/Walk switch and the panel
    Select button are hidden.
 4. `RoofDesigner3D.tsx`, `WalkMode.tsx`, `SiteBuildingPanel.tsx`: icons come

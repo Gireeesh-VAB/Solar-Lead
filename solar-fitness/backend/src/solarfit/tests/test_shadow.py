@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from solarfit.db import get_session
 from solarfit.main import app
+from solarfit.packs import config_pack
 from solarfit.providers.solar_api import MaskVectorization, SolarApiResult
 from solarfit.shadow import analyse_shading, build_scene, settings, sun, weather
 from solarfit.shadow.geometry import Prism, RowOccluders, sky_visibility
@@ -71,6 +72,16 @@ def _scene(panels=(), obstacles=(), boundary=ROOF):
         obstacle_heights_m=HEIGHTS,
         default_obstacle_height_m=0.8,
     )
+
+
+def test_racked_panels_stand_at_the_rack_height_and_flush_ones_stay_down():
+    scene = _scene(panels=[_panel(-3, 0), _panel(3, 0, tilt=5.0, segment=0)])
+    racked, flush = scene.panels
+
+    assert config_pack.get_rack_front_leg_m() == 1.2
+    assert racked.corner[2] == pytest.approx(1.2)
+    assert (racked.corner + racked.up)[2] > 1.2  # the far edge is higher still
+    assert flush.corner[2] == pytest.approx(settings.FLUSH_CLEARANCE_M)
 
 
 # --------------------------------------------------------------------- sun
@@ -242,8 +253,9 @@ def test_an_open_roof_with_one_row_loses_nothing():
 
 
 def test_a_tank_to_the_south_shades_in_december_and_one_to_the_north_hardly():
-    south = analyse_shading(_scene([_panel(0, 0)], [_obstacle(0, -2.5)]), CLEAR)
-    north = analyse_shading(_scene([_panel(0, 0)], [_obstacle(0, 2.5)]), CLEAR)
+    # 3 m tall: a racked panel stands high enough to clear shorter objects.
+    south = analyse_shading(_scene([_panel(0, 0)], [_obstacle(0, -2.5, kind="vent")]), CLEAR)
+    north = analyse_shading(_scene([_panel(0, 0)], [_obstacle(0, 2.5, kind="vent")]), CLEAR)
     assert south.monthly_loss_pct[11] > 10
     assert north.monthly_loss_pct[11] < south.monthly_loss_pct[11] / 5
     assert south.affected_panels == 1

@@ -110,6 +110,7 @@ from solarfit.packs.config_pack import (
     get_obstacle_heights_m,
     get_panorama_build_params,
     get_panorama_grid_resolution,
+    get_rack_front_leg_m,
 )
 
 logger = logging.getLogger(__name__)
@@ -1165,6 +1166,42 @@ def _mounting_leg_mesh(width: float, length: float, height: float) -> trimesh.Tr
     return mesh
 
 
+def _rack_leg_mesh(
+    width: float, length: float, tilt: float, swing: float, front_leg: float
+) -> trimesh.Trimesh | None:
+    """Four upright posts under a racked panel tilted by `tilt` and turned by
+    `swing` (both radians), whose low edge is `front_leg` above the roof. In a
+    frame centred on the panel in plan, with the roof at z = 0."""
+    half_w = width / 2 - width * _MOUNTING_LEG_INSET_FRACTION
+    half_l = length / 2 - length * _MOUNTING_LEG_INSET_FRACTION
+    if half_w <= 0 or half_l <= 0:
+        return None
+    centre_z = front_leg + (length / 2) * math.sin(tilt)
+
+    legs = []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = sx * half_w, sy * half_l * math.cos(tilt)
+            height = centre_z + sy * half_l * math.sin(tilt)
+            if height <= 0.01:
+                continue
+            leg = trimesh.creation.box(extents=(_MOUNTING_LEG_SIZE_M, _MOUNTING_LEG_SIZE_M, height))
+            leg.apply_translation(
+                [
+                    x * math.cos(swing) - y * math.sin(swing),
+                    x * math.sin(swing) + y * math.cos(swing),
+                    height / 2,
+                ]
+            )
+            legs.append(leg)
+    if not legs:
+        return None
+
+    mesh = trimesh.util.concatenate(legs)
+    mesh.visual.vertex_colors = np.tile(_MOUNTING_LEG_COLOR, (len(mesh.vertices), 1)).astype("uint8")
+    return mesh
+
+
 def _panel_mesh_from_layout(
     panel_layout: dict,
     to_local: Transformer,
@@ -1206,15 +1243,18 @@ def _panel_mesh_from_layout(
 
     Returns (mesh, panel_count, mounting_mesh); (None, 0, None) when the
     layout has no usable panels — never an invented array. `mounting_mesh`
-    is the visual-only support-leg geometry under any module whose tilt
-    reads as flat (see _mounting_leg_mesh()); None when every module is
-    sloped enough to need none, or none was buildable."""
+    is the visual-only support-leg geometry under any racked module (no
+    segmentIndex; its low edge stands at the config pack's rack height, see
+    _rack_leg_mesh()) or any module whose tilt reads as flat (see
+    _mounting_leg_mesh()); None when every module lies on a sloped plane, or
+    no leg was buildable."""
     panels = panel_layout.get("panels") or []
     if not panels:
         return None, 0, None
 
     thickness = params["panel_thickness_m"]
     clearance = params["panel_clearance_m"]
+    rack_leg = get_rack_front_leg_m()
 
     modules = []
     mounting_legs = []
@@ -1288,10 +1328,17 @@ def _panel_mesh_from_layout(
         module.apply_transform(trimesh.transformations.rotation_matrix(swing, [0, 0, 1]))
 
         roof_z = _nearest_roof_z(roof_vertices, cx, cy)
-        module.apply_translation([cx, cy, roof_z + clearance])
+        racked = panel.get("segmentIndex") is None
+        lift = rack_leg + (panel_length / 2) * math.sin(tilt) if racked else clearance
+        module.apply_translation([cx, cy, roof_z + lift])
         modules.append(module)
 
-        if tilt_deg <= _FLAT_ROOF_TILT_THRESHOLD_DEG:
+        if racked:
+            legs = _rack_leg_mesh(panel_width, panel_length, tilt, swing, rack_leg)
+            if legs is not None:
+                legs.apply_translation([cx, cy, roof_z])
+                mounting_legs.append(legs)
+        elif tilt_deg <= _FLAT_ROOF_TILT_THRESHOLD_DEG:
             legs = _mounting_leg_mesh(panel_width, panel_length, clearance)
             if legs is not None:
                 # Same rotation as the module above so the legs line up

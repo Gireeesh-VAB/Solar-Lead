@@ -5994,7 +5994,7 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
                       tiltDeg={Number(p.tilt)}
                       widthM={p.width_m ?? panelWidthM}
                       heightM={p.height_m ?? panelHeightM}
-                      frontLegM={structureHeightM}
+                      frontLegM={p.front_leg_m ?? structureHeightM}
                       baseYM={roofThicknessM}
                       miniRails={!!slopedRoof && !(p.structure_id && tableStructureById.get(p.structure_id))}
                       centerYM={(() => {

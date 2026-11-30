@@ -4,9 +4,8 @@
 # treats the roof as flat, which is not a fair estimate on a sloped roof.
 SLOPED_ROOF_LIMIT_DEG = 10.0
 
-# Height of a panel's low edge above the roof. Racked panels stand on short
-# front legs; panels lying on a roof plane sit just above it.
-RACK_FRONT_LEG_M = 0.30
+# Height of a panel's low edge above the roof, for panels lying on a roof
+# plane. Racked panels stand higher: see the config pack's rack_front_leg_m.
 FLUSH_CLEARANCE_M = 0.15
 
 # Five points per panel (centre, then towards each corner), as fractions

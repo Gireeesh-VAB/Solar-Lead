@@ -106,11 +106,49 @@ test("roof, heights and rack or flush legs", () => {
   assert.equal(racked.roof.roof_type, "flat_rcc");
   close(racked.roof.area_sqft / 10.7639, 320, 0.5, "area");
   close(racked.latitude, ORIGIN.lat, 1e-6, "latitude");
-  assert.equal(racked.structureHeightM, 0.3);
+  assert.equal(racked.structureHeightM, 1.2);
+  assert.equal(racked.panels[0].front_leg_m, 1.2);
   const sloped = toViewerModel(context({ panels: [packed(0, 0, 180, { tilt: 22, segmentIndex: 0 })] }), 9);
   assert.equal(sloped.structureHeightM, 0.1);
   assert.match(sloped.notes.join(" "), /Sloped roof/);
+  assert.doesNotMatch(sloped.notes.join(" "), /earlier version/);
 });
+
+test("racks stand at the backend's height; panels on a slope stay down beside them", () => {
+  const model = toViewerModel(
+    context({
+      rackFrontLegM: 1.5,
+      panels: [packed(-4, 0, 180), packed(4, 0, 90, { tilt: 22, segmentIndex: 1 })],
+    }),
+    9,
+  );
+  assert.deepEqual(model.panels.map((p) => p.front_leg_m), [1.5, 0.1]);
+  assert.equal(model.structureHeightM, 1.5);
+});
+
+test("a flat layout from the earlier packing is reported", () => {
+  const model = toViewerModel(context({ panels: [packed(0, 0, 108, { tilt: 5, segmentIndex: 0 })] }), 9);
+  assert.equal(model.panels[0].front_leg_m, 0.1);
+  assert.match(model.notes.join(" "), /lying on the roof by an earlier version/);
+});
+
+for (const [winding, ring] of [["anticlockwise", roof], ["clockwise", [...roof].reverse()]]) {
+  test(`every roof gets a parapet wall on each edge (corners ${winding})`, () => {
+    const { roof: built } = toViewerModel(context({ boundary: ring }), 8);
+    assert.deepEqual(built.walls.map((w) => w.edge_index), [0, 1, 2, 3]);
+    assert.ok(built.walls.every((w) => w.wall_type === "parapet" && w.height_m === 1 && w.thickness_m === 0.15));
+    close(built.walls.reduce((sum, w) => sum + w.length_m, 0), 72, 0.05, "all the way round");
+    // The roof itself does not move up or get thicker.
+    close(built.elevation, 7.85, 1e-9, "elevation");
+    assert.equal(built.parapet_height_m, 0);
+    for (const wall of built.walls) {
+      // Each wall faces away from the middle of the roof.
+      const [a, b] = toLocalMeters([wall.start_point, wall.end_point], polygonCentroidLatLng(ring));
+      const outward = Math.atan2((a.x + b.x) / 2, (a.y + b.y) / 2) / DEG;
+      close(turn(wall.azimuth_deg, outward), 0, 0.5, "faces outward");
+    }
+  });
+}
 
 test("a rectangular obstacle becomes centre, size and turn; an odd one keeps its outline", () => {
   const c = Math.cos(30 * DEG), s = Math.sin(30 * DEG);
