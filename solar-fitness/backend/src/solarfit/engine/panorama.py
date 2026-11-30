@@ -1246,9 +1246,9 @@ def _panel_mesh_from_layout(
         # axis — every module tilted sideways across its row instead of
         # up its own slope, with zero clearance ever reserved for that
         # sideways lift, so neighbouring panels intersected.
-        panel_length = math.dist(local_corners[0], local_corners[1])
+        plan_length = math.dist(local_corners[0], local_corners[1])
         panel_width = math.dist(local_corners[1], local_corners[2])
-        if panel_width <= 0 or panel_length <= 0:
+        if panel_width <= 0 or plan_length <= 0:
             continue
 
         if site_boundary is not None and not shapely_contains_xy(site_boundary, cx, cy):
@@ -1257,35 +1257,30 @@ def _panel_mesh_from_layout(
 
         tilt_deg = float(panel.get("tiltDeg") or 0.0)
         tilt = math.radians(tilt_deg)
+        # The footprint is a top-down outline, so its up-slope edge is already
+        # foreshortened. Tilting the module shortens it again; build it at the
+        # real length so the tilted module covers exactly its footprint.
+        panel_length = plan_length / max(math.cos(tilt), 0.1)
 
-        # The Z-swing angle is MEASURED from the footprint's own already-
-        # correctly-placed corners, never re-derived from the raw
-        # `azimuthDeg` number the way _panel_mesh() does for Google's
-        # layout. The two are not interchangeable here: pack_panels()
-        # rotates a candidate rectangle back into real-world position
-        # with a plain `shapely.affinity.rotate(candidate, azimuth_deg)`
-        # (a bare CCW-from-+X swing, with no compass-bearing conversion),
-        # while `azimuthDeg` on a real Google roof segment IS a compass
-        # bearing. Re-deriving the render's rotation from that same raw
-        # number via a compass-bearing formula (the previous `pi -
-        # azimuth`, correct for _panel_mesh()'s Google-placed panels)
-        # therefore swings this app's OWN packed modules by a DIFFERENT
-        # angle than pack_panels() used to place them next to each other
-        # — for a non-round azimuth (measured on this real 25-panel
-        # Hyderabad layout: azimuth 189.21 deg) that mismatch is off by
-        # ~18 deg, enough to slide adjacent panels into each other.
-        # Measuring the swing straight off `local_corners` instead is
-        # exact by construction for ANY azimuth, because it reproduces
-        # pack_panels()'s own rotation rather than a second, potentially
-        # different, formula for it: along_vec (the low-edge-to-high-edge
-        # direction, corners[0]->corners[1]) is where local +Y — the
-        # tilted axis _panel_module() builds — must end up pointing, and
-        # for a rotation about +Z by angle phi, local +Y (90 deg from
-        # local +X) lands at world-angle phi+90, so phi = along_angle-90.
+        # The Z-swing angle is MEASURED from the footprint's own corners, so
+        # a module always lines up with the outline it was packed into:
+        # along_vec (corners[0]->corners[1]) is the axis local +Y — the
+        # tilted axis _panel_module() builds, whose far end is the HIGH
+        # edge — must end up on, and for a rotation about +Z by angle phi,
+        # local +Y lands at world-angle phi+90, so phi = along_angle-90.
         along_vec = (
             local_corners[1][0] - local_corners[0][0],
             local_corners[1][1] - local_corners[0][1],
         )
+        # `azimuthDeg` (compass bearing the panel faces) says which end of
+        # that axis is the high one. pack_panels() now returns the ring
+        # running up-slope, but layouts saved before that fix can run the
+        # other way, which would tilt a south panel towards the north.
+        azimuth_deg = panel.get("azimuthDeg")
+        if azimuth_deg is not None:
+            facing = math.radians(float(azimuth_deg))
+            if along_vec[0] * -math.sin(facing) + along_vec[1] * -math.cos(facing) < 0:
+                along_vec = (-along_vec[0], -along_vec[1])
         swing = math.atan2(along_vec[1], along_vec[0]) - math.pi / 2
 
         module = _panel_module(panel_width, panel_length, thickness, params)

@@ -40,6 +40,7 @@ import { FinalVerdictCard } from "./FinalVerdictCard";
 import { InstallationSection } from "./InstallationSection";
 import { ResultMap } from "./ResultMap";
 import { Scene3DSection } from "@/components/panorama/Scene3DSection";
+import { ShadingSection } from "@/components/shadow-analysis/ShadingSection";
 import { useCheckSolarLayout, useCheckObstacles, useCheckFinancialProjection } from "@/lib/query/hooks";
 import { sunlightTier } from "@/lib/simpleLanguage";
 import { VERDICT_EXPLAINER } from "@/lib/fixtures/customer";
@@ -325,6 +326,12 @@ export function ResultPageContent({
             </AnimatedSection>
           )}
 
+          {hasPanelLayoutData && (
+            <AnimatedSection>
+              <ShadingSection checkId={check.id} />
+            </AnimatedSection>
+          )}
+
           <AnimatedSection>
             <ExpandableSection icon={ClipboardList} title="Summary & Next Steps" summary={VERDICT_EXPLAINER[assessment.verdict]} tone="brand">
               <FinalVerdictCard assessment={assessment} site={check} />
@@ -470,6 +477,12 @@ export function ResultPageContent({
             >
               <PanelLayoutCard checkId={check.id} />
             </ExpandableSection>
+          </AnimatedSection>
+        )}
+
+        {hasPanelLayoutData && (
+          <AnimatedSection>
+            <ShadingSection checkId={check.id} defaultOpen={defaultSectionsOpen} />
           </AnimatedSection>
         )}
 

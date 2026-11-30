@@ -8,6 +8,7 @@
 import { Box, ImageOff, Loader2 } from "lucide-react";
 import { TechnicalDetails } from "@/components/ui/TechnicalDetails";
 import { Scene3DViewer } from "@/components/panorama/Scene3DViewer";
+import { SolarViewerPanel } from "@/components/solar-viewer/SolarViewerPanel";
 import { useCheckScene } from "@/lib/query/hooks";
 
 function Scene3DPanelContent({ checkId }: { checkId: string }) {
@@ -61,10 +62,15 @@ function Scene3DPanelContent({ checkId }: { checkId: string }) {
   );
 }
 
+// "classic" shows only the older view; anything else shows the viewer in
+// components/solar-viewer, which falls back to the older one if it cannot run.
+const USE_CLASSIC_VIEWER = process.env.NEXT_PUBLIC_VIEWER_3D === "classic";
+
 export function Scene3DSection({ checkId }: { checkId: string }) {
+  const classic = <Scene3DPanelContent checkId={checkId} />;
   return (
     <TechnicalDetails label="View roof in 3D" icon={Box}>
-      <Scene3DPanelContent checkId={checkId} />
+      {USE_CLASSIC_VIEWER ? classic : <SolarViewerPanel checkId={checkId} fallback={classic} />}
     </TechnicalDetails>
   );
 }

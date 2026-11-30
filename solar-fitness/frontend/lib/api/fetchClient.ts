@@ -120,6 +120,24 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+/** apiFetch for an endpoint that answers with a file (an image). */
+export async function apiFetchBlob(
+  path: string,
+  options: Pick<RequestOptions, "query" | "signal"> = {}
+): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  const token = getStoredToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const response = await fetch(buildUrl(path, options.query), { headers, signal: options.signal });
+
+  if (response.status === 401) handleUnauthorized(path);
+  if (!response.ok) {
+    throw new ApiError(await extractErrorMessage(response), response.status);
+  }
+  return response.blob();
+}
+
 /** For the two endpoints that take a file upload (multipart/form-data). */
 export async function apiUpload<T>(
   path: string,

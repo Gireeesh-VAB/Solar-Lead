@@ -21,10 +21,12 @@ from solarfit.routers import (
     app_imports,
     app_jurisdictions,
     app_notifications,
+    app_shadow,
     app_sites,
     app_usn,
     app_vendor,
     app_vendor_installations,
+    app_viewer3d,
     artifacts,
     assessments,
     imports,
@@ -63,6 +65,8 @@ app.include_router(app_calibration_ml.router)
 app.include_router(app_usn.router)
 app.include_router(app_assessments.router)
 app.include_router(app_checks.router)
+app.include_router(app_shadow.router)
+app.include_router(app_viewer3d.router)
 app.include_router(app_financials.router)
 app.include_router(app_geocode.router)
 app.include_router(app_notifications.router)

@@ -413,16 +413,16 @@ def _rotated_panel_layout_entry(
 ) -> dict:
     """One panel footprint built exactly the way engine/panel_packing.py::
     pack_panels() builds one — an axis-aligned box rotated into place with
-    shapely.affinity.rotate(candidate, azimuth_deg) — so its corners are
-    self-consistent with what a real packed layout actually produces. A
+    shapely.affinity.rotate(candidate, 180 - azimuth_deg) — so its corners
+    are self-consistent with what a real packed layout actually produces. A
     fixture that instead hands out an UNROTATED square regardless of the
     azimuthDeg it's labelled with (this test's old fixture) tests a data
-    shape pack_panels() could never produce, and would not have caught the
-    axis-swap / azimuth-convention bugs the two fix comments in
-    _panel_mesh_from_layout() describe — both only show up once a panel's
-    corners actually encode its own rotation."""
+    shape pack_panels() could never produce, and would not catch an
+    axis-swap or azimuth-convention bug — both only show up once a panel's
+    corners actually encode its own rotation. `along` is the TOP-DOWN length
+    of the up-slope edge."""
     box_geom = shapely_box(cx - across / 2, cy - along / 2, cx + across / 2, cy + along / 2)
-    rotated = rotate(box_geom, azimuth_deg, origin=(cx, cy), use_radians=False)
+    rotated = rotate(box_geom, 180.0 - azimuth_deg, origin=(cx, cy), use_radians=False)
     ring = list(rotated.exterior.coords)[:4]
     return {
         "corners": [list(to_wgs84(x, y)) for x, y in ring],
@@ -435,15 +435,11 @@ def test_build_scene_geometry_multi_plane_panels_keep_independent_orientation():
     """A layout with panels on two different roof planes (different
     tiltDeg/azimuthDeg — as _pack_panel_layout() produces packing more
     than one Building Insights roof segment) must place each panel at ITS
-    OWN orientation, never a shared/averaged one across the array — and
-    that orientation must match what a rigid tilt-then-swing rotation of
-    ITS OWN real footprint actually produces (see _panel_mesh_from_layout()'s
-    swing-from-corners fix comment), not a value re-derived from the raw
-    azimuthDeg number, which is not the same rotation for a real packed
-    layout. Recovers each panel's surface normal from the exported JSON
-    mesh, same technique test_panel_tilt_and_azimuth_come_from_the_roof_
-    segment() uses for the .glb pipeline's own (differently-sourced,
-    differently-rotated) panels."""
+    OWN orientation, never a shared/averaged one across the array: the
+    surface must face its own compass azimuth at its own tilt. Recovers each
+    panel's surface normal from the exported JSON mesh, same technique
+    test_panel_tilt_and_azimuth_come_from_the_roof_segment() uses for the
+    .glb pipeline's own (differently-sourced) panels."""
     boundary = _boundary_covering_center_quarter()
     dsm_bytes = _make_synthetic_dsm()
     boundary_geom = shape(boundary)
@@ -485,16 +481,44 @@ def test_build_scene_geometry_multi_plane_panels_keep_independent_orientation():
         tilt = np.degrees(np.arccos(np.clip(normal[2], -1, 1)))
         azimuth = np.degrees(np.arctan2(normal[0], normal[1])) % 360
 
-        # Closed-form expectation for a plane tilted about +X by tilt_deg
-        # then swung about +Z by azimuth_deg (the SAME rotation
-        # pack_panels() applies to place this panel's own footprint),
-        # independent of the render pipeline itself.
-        t, phi = math.radians(tilt_deg), math.radians(azimuth_deg)
-        expected_normal = np.array([math.sin(t) * math.sin(phi), -math.sin(t) * math.cos(phi), math.cos(t)])
-        expected_azimuth = np.degrees(np.arctan2(expected_normal[0], expected_normal[1])) % 360
-
         assert tilt == pytest.approx(tilt_deg, abs=0.5)
-        assert azimuth == pytest.approx(expected_azimuth, abs=1.0)
+        assert azimuth == pytest.approx(azimuth_deg, abs=1.0)
+
+
+@pytest.mark.parametrize("azimuth_deg", [0.0, 90.0, 135.0, 180.0, 189.21, 270.0])
+@pytest.mark.parametrize("saved_before_fix", [False, True])
+def test_build_scene_geometry_panel_faces_its_azimuth_and_fills_its_footprint(
+    azimuth_deg, saved_before_fix
+):
+    """A packed panel's surface faces the bearing it is labelled with and
+    covers its footprint exactly, including a ring saved with its first edge
+    running down-slope."""
+    boundary = _boundary_covering_center_quarter()
+    centroid = shape(boundary).centroid
+    local_crs = f"+proj=aeqd +lat_0={centroid.y} +lon_0={centroid.x} +datum=WGS84 +units=m +no_defs"
+    to_wgs84 = Transformer.from_crs(local_crs, "EPSG:4326", always_xy=True).transform
+    tilt_deg, across, along = 25.0, 1.0, 1.7
+    entry = _rotated_panel_layout_entry(
+        to_wgs84, cx=0.0, cy=0.0, across=across, along=along, tilt_deg=tilt_deg, azimuth_deg=azimuth_deg
+    )
+    if saved_before_fix:  # same outline, ring starting half a turn round
+        entry["corners"] = entry["corners"][2:] + entry["corners"][:2]
+
+    with _patch_dsm_fetch(_make_synthetic_dsm()):
+        result = build_scene_geometry(boundary, panel_layout={"panels": [entry]})
+
+    verts = np.array(result.panels.vertices)
+    mesh = trimesh.Trimesh(vertices=verts, faces=np.array(result.panels.faces), process=False)
+    largest = mesh.area_faces > mesh.area_faces.max() * 0.9
+    normal = mesh.face_normals[largest][mesh.face_normals[largest][:, 2] > 0].mean(axis=0)
+    azimuth = np.degrees(np.arctan2(normal[0], normal[1]))
+    assert (azimuth - azimuth_deg + 180) % 360 - 180 == pytest.approx(0.0, abs=1.0)
+
+    # Extent along the facing direction: the footprint length, plus the little
+    # the module's own thickness adds when tilted.
+    facing = np.array([math.sin(math.radians(azimuth_deg)), math.cos(math.radians(azimuth_deg))])
+    extent = np.ptp(verts[:, :2] @ facing)
+    assert extent == pytest.approx(along, abs=0.06)
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,13 @@ Panels are packed on an axis-aligned grid in a frame ROTATED so that
 in place on a north-aligned grid — leaves ragged, unusable slivers along
 every edge that is not north-south, and no roof faces due north.
 
-    rotate polygon by -azimuth  ->  pack axis-aligned  ->  rotate panels back
+    rotate polygon by (azimuth - 180)  ->  pack axis-aligned  ->  rotate panels back
+
+`azimuth` is the compass bearing the panels FACE (down-slope), clockwise
+from north, as Google's roof segments report it; shapely rotates
+counter-clockwise. Turning by (azimuth - 180) therefore points the facing
+direction at -y and up-slope at +y. Each footprint ring comes back with
+corners[0] -> corners[1] running up-slope.
 
 Row pitch is derived, not guessed: a row's shadow at winter-solstice noon
 is ``panel_rise / tan(solar_altitude)``, with the altitude from the
@@ -196,7 +202,8 @@ def pack_panels(
 
     # Pack in a frame where up-slope is +y, then rotate the result back.
     origin = usable_polygon_metric.centroid
-    working = rotate(usable_polygon_metric, -azimuth, origin=origin, use_radians=False)
+    turn = azimuth - 180.0
+    working = rotate(usable_polygon_metric, turn, origin=origin, use_radians=False)
     min_x, min_y, max_x, max_y = working.bounds
 
     panels: list[PackedPanel] = []
@@ -214,7 +221,7 @@ def pack_panels(
             if working.contains(candidate):
                 panels.append(
                     PackedPanel(
-                        footprint=rotate(candidate, azimuth, origin=origin, use_radians=False),
+                        footprint=rotate(candidate, -turn, origin=origin, use_radians=False),
                         watts=watts,
                         row=row_index,
                     )

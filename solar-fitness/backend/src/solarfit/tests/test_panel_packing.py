@@ -29,7 +29,9 @@ from solarfit.engine.panel_packing import (
     to_wgs84_rings,
 )
 from solarfit.engine.panel_validation import validate_layout
+from solarfit.packs import config_pack
 
+PANEL_L_DEFAULT = float(config_pack.get_panel_packing_params()["panel_length_m"])
 HYDERABAD_LAT = 17.385
 PANEL_L, PANEL_W = 1.879, 1.045
 
@@ -187,6 +189,34 @@ def test_azimuth_rotates_the_whole_grid():
     assert (diag_bounds[2] - diag_bounds[0]) != pytest.approx(
         south_bounds[2] - south_bounds[0], abs=0.01
     )
+
+
+@pytest.mark.parametrize("azimuth", [0.0, 45.0, 90.0, 135.0, 180.0, 189.21, 270.0, 315.0])
+def test_rows_run_across_the_slope_for_any_compass_azimuth(azimuth):
+    """corners[0] -> corners[1] is the up-slope edge: it must point directly
+    away from the bearing the panels face, and rows must run square to it."""
+    layout = pack_panels(
+        _square(20.0), latitude_deg=HYDERABAD_LAT, tilt_deg=15.0, azimuth_deg=azimuth
+    )
+    c0, c1, c2 = list(layout.panels[0].footprint.exterior.coords)[:3]
+
+    up_slope = math.degrees(math.atan2(c1[0] - c0[0], c1[1] - c0[1]))  # compass bearing
+    assert (up_slope - (azimuth + 180.0) + 180.0) % 360.0 - 180.0 == pytest.approx(0.0, abs=1e-6)
+    assert math.dist(c0, c1) == pytest.approx(PANEL_L_DEFAULT * math.cos(math.radians(15.0)))
+    along_row = (c2[0] - c1[0], c2[1] - c1[1])
+    facing = (math.sin(math.radians(azimuth)), math.cos(math.radians(azimuth)))
+    assert along_row[0] * facing[0] + along_row[1] * facing[1] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_the_first_row_is_the_one_nearest_the_side_the_panels_face():
+    """Trimming to a target size keeps front rows first."""
+    layout = pack_panels(_square(20.0), latitude_deg=HYDERABAD_LAT, tilt_deg=15.0, azimuth_deg=180.0)
+    southings = {row: [] for row in {p.row for p in layout.panels}}
+    for panel in layout.panels:
+        southings[panel.row].append(panel.footprint.centroid.y)
+
+    ys = [sum(v) / len(v) for _row, v in sorted(southings.items())]
+    assert ys == sorted(ys)
 
 
 def test_capacity_is_the_panel_count_times_real_wattage():
