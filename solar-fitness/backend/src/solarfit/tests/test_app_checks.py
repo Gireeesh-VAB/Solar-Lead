@@ -614,6 +614,105 @@ def test_create_check_without_usn_is_unaffected(client, make_auth_header):
     assert out["usnStatus"] == "not_started"
 
 
+def test_create_check_stores_solar_budget(client, make_auth_header, db_session):
+    """The wizard's "what is your budget for solar?" answer is kept on the site."""
+    from uuid import UUID
+
+    from solarfit.repositories.sites import SiteRow
+
+    headers = make_auth_header(role="customer", owner_org=None)
+    response = client.post("/app/checks", json=_new_check_body(solarBudgetInr=250000), headers=headers)
+
+    assert response.status_code == 201
+    row = db_session.get(SiteRow, UUID(response.json()["id"]))
+    assert row.solar_budget_inr == 250000
+
+
+def test_create_check_without_solar_budget_leaves_it_empty(client, make_auth_header, db_session):
+    from uuid import UUID
+
+    from solarfit.repositories.sites import SiteRow
+
+    headers = make_auth_header(role="customer", owner_org=None)
+    response = client.post("/app/checks", json=_new_check_body(), headers=headers)
+
+    assert response.status_code == 201
+    assert db_session.get(SiteRow, UUID(response.json()["id"])).solar_budget_inr is None
+
+
+@pytest.mark.parametrize("budget", [0, -5000])
+def test_create_check_with_non_positive_solar_budget_is_rejected(client, make_auth_header, budget):
+    headers = make_auth_header(role="customer", owner_org=None)
+    response = client.post("/app/checks", json=_new_check_body(solarBudgetInr=budget), headers=headers)
+    assert response.status_code == 422
+
+
+def test_system_size_recommends_from_bill_and_budget(client, make_auth_header):
+    """Bill ₹1,500-₹2,100/month (avg ₹1,800 = 225 units at ₹8) is about
+    2,700 units a year -> 2 kW; a ₹10 lakh budget does not limit it."""
+    headers = make_auth_header(role="customer", owner_org=None)
+    body = _new_check_body(monthlyBillLowInr=1500, monthlyBillHighInr=2100, solarBudgetInr=1_000_000)
+    check_id = client.post("/app/checks", json=body, headers=headers).json()["id"]
+
+    response = client.get(f"/app/checks/{check_id}/system-size", headers=headers)
+
+    assert response.status_code == 200
+    out = response.json()
+    assert out["billKw"] == 2
+    assert out["recommendedKw"] == 2
+    assert out["limitedBy"] == "bill"
+    assert out["chosenKw"] is None
+    assert out["roofMaxKw"] > 0
+    assert [o["kw"] for o in out["options"] if o["recommended"]] == [2]
+    assert all(o["withinBudget"] is not None for o in out["options"])
+
+
+def test_system_size_prefers_the_kwh_pair_over_the_bill(client, make_auth_header):
+    headers = make_auth_header(role="customer", owner_org=None)
+    body = _new_check_body(
+        lowestConsumptionKwh=400, highestConsumptionKwh=500, monthlyBillLowInr=100, monthlyBillHighInr=100
+    )
+    check_id = client.post("/app/checks", json=body, headers=headers).json()["id"]
+
+    out = client.get(f"/app/checks/{check_id}/system-size", headers=headers).json()
+
+    assert out["annualConsumptionKwh"] == 5400
+    assert out["billKw"] == 4
+
+
+def test_choosing_a_system_size_is_saved_and_can_be_cleared(client, make_auth_header, db_session):
+    from uuid import UUID
+
+    from solarfit.repositories.sites import SiteRow
+
+    headers = make_auth_header(role="customer", owner_org=None)
+    check_id = client.post("/app/checks", json=_new_check_body(), headers=headers).json()["id"]
+
+    chosen = client.put(f"/app/checks/{check_id}/system-size", json={"kw": 5}, headers=headers)
+    assert chosen.status_code == 200
+    assert chosen.json()["chosenKw"] == 5
+    assert db_session.get(SiteRow, UUID(check_id)).chosen_system_kw == 5
+
+    cleared = client.put(f"/app/checks/{check_id}/system-size", json={"kw": None}, headers=headers)
+    assert cleared.json()["chosenKw"] is None
+
+
+@pytest.mark.parametrize("kw", [0, -2, 5000])
+def test_choosing_an_impossible_size_is_rejected(client, make_auth_header, kw):
+    headers = make_auth_header(role="customer", owner_org=None)
+    check_id = client.post("/app/checks", json=_new_check_body(), headers=headers).json()["id"]
+    response = client.put(f"/app/checks/{check_id}/system-size", json={"kw": kw}, headers=headers)
+    assert response.status_code == 422
+
+
+def test_another_customer_cannot_choose_the_size(client, make_auth_header):
+    owner = make_auth_header(role="customer", owner_org=None)
+    check_id = client.post("/app/checks", json=_new_check_body(), headers=owner).json()["id"]
+    stranger = make_auth_header(role="customer", owner_org=None)
+    response = client.put(f"/app/checks/{check_id}/system-size", json={"kw": 4}, headers=stranger)
+    assert response.status_code == 404
+
+
 def test_create_check_with_self_intersecting_confirmed_boundary_is_rejected(client, make_auth_header):
     headers = make_auth_header(role="customer", owner_org=None)
     bowtie = [

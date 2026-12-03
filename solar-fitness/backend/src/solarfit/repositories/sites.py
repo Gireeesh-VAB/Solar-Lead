@@ -188,6 +188,14 @@ class SiteRow(Base):
     # only knows their bill amount.
     highest_consumption_kwh: Mapped[float | None] = mapped_column(Float, nullable=True)
     lowest_consumption_kwh: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # The customer's answer to "what is your budget for solar?" (whole ₹),
+    # asked on the check wizard's Review & start step. Optional; stored as
+    # entered, not used in sizing.
+    solar_budget_inr: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The system size (kW) the customer chose on the "What's on your roof"
+    # step (engine/system_size.py). When set, the assessment sizes to it
+    # instead of to the bill — see assessments.py::_collect_ceilings_and_gates.
+    chosen_system_kw: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Customer-reported roof basics (spec section 2, "Roof Information") —
     # collected once at check/site creation. Deliberately customer
     # self-report, not vendor-verified: a rough type/material/age is
@@ -377,6 +385,7 @@ def create(
     monthly_bill_high_inr: float | None = None,
     highest_consumption_kwh: float | None = None,
     lowest_consumption_kwh: float | None = None,
+    solar_budget_inr: int | None = None,
     roof_type: str | None = None,
     roof_material: str | None = None,
     roof_slope: str | None = None,
@@ -434,6 +443,7 @@ def create(
         monthly_bill_high_inr=monthly_bill_high_inr,
         highest_consumption_kwh=highest_consumption_kwh,
         lowest_consumption_kwh=lowest_consumption_kwh,
+        solar_budget_inr=solar_budget_inr,
         roof_type=roof_type,
         roof_material=roof_material,
         roof_slope=roof_slope,
@@ -603,6 +613,18 @@ def get_consumption_range(session: Session, site_id: str | uuid.UUID) -> tuple[f
     if row is None:
         return None, None
     return row.lowest_consumption_kwh, row.highest_consumption_kwh
+
+
+def get_chosen_system_kw(session: Session, site_id: str | uuid.UUID) -> float | None:
+    """The system size the customer chose, or None — same "returned
+    separately, not on the frozen Site" and "malformed id reports absence"
+    reasoning as get_bill_range() above."""
+    try:
+        key = uuid.UUID(str(site_id))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    row = session.get(SiteRow, key)
+    return row.chosen_system_kw if row is not None else None
 
 
 def update_usn(session: Session, site_id: str | uuid.UUID, *, usn: str, usn_source: str) -> Site:

@@ -39,9 +39,11 @@ import { FreehandDrawLayer } from "@/components/map/FreehandDrawLayer";
 import { MapView } from "@/components/map/MapView";
 import { RoofBoundaryEditor } from "@/components/map/RoofBoundaryEditor";
 import { Button } from "@/components/ui/Primitives";
+import { SystemSizePicker } from "@/components/wizard/SystemSizePicker";
 import type { ObstacleType } from "@/lib/api/client";
 import {
   useCheckObstacles,
+  useChooseCheckSystemSize,
   useConfirmCheckObstacle,
   useDetectCheckObstacles,
   useDrawCheckObstacle,
@@ -157,10 +159,14 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
   const mark = useMarkCheckObstacle(check.id);
   const draw = useDrawCheckObstacle(check.id);
   const unmark = useUnmarkCheckObstacle(check.id);
+  const chooseSize = useChooseCheckSystemSize(check.id);
 
   const [selected, setSelected] = useState<ObstacleType>("water_tank");
   const [error, setError] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
+  // The system size picked below (starts on the recommendation); saved on
+  // Continue so the assessment lays out panels for it.
+  const [systemKw, setSystemKw] = useState<number | null>(null);
 
   // The "What type of obstacle is this?" pop-up is open for this detection (the customer pressed Confirm) ...
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -363,9 +369,19 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
     );
   };
 
-  const finish = () => {
+  const finish = async () => {
     setError(null);
     setFinishing(true);
+    // The chosen system size first: the assessment sizes the system to it.
+    if (systemKw !== null) {
+      try {
+        await chooseSize.mutateAsync(systemKw);
+      } catch {
+        setFinishing(false);
+        setError("Couldn't save your system size. Check your connection and try again.");
+        return;
+      }
+    }
     // Confirmed obstacles are already applied to the roof (versioned as
     // they were confirmed/placed); anything still unreviewed is left out.
     // The processing screen runs the assessment against that geometry —
@@ -752,6 +768,9 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
         </div>
       )}
 
+      {/* Recommended kW from the bill and budget, and the sizes to choose from instead. */}
+      <SystemSizePicker checkId={check.id} value={systemKw} onChange={setSystemKw} />
+
       {error && (
         <p
           className="rounded-[var(--radius-app)] border px-3 py-2 text-xs"
@@ -773,7 +792,7 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
         onCancel={closeTypePicker}
       />
 
-      <Button className="w-full" onClick={finish} disabled={busy || !!editing || drawing}>
+      <Button className="w-full" onClick={finish} disabled={busy || finishing || !!editing || drawing}>
         {finishing ? (
           <>
             <Loader2 size={16} className="animate-spin" aria-hidden="true" /> Starting your

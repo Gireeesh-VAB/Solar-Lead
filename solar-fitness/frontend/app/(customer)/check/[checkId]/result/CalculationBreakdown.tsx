@@ -36,6 +36,7 @@ const HIDDEN_FROM_HOMEOWNERS = new Set(["evacuation_headroom"]);
 const CONSTRAINT_LABEL: Record<string, string> = {
   usable_area: "Space on your roof",
   consumption_offset: "Your electricity usage",
+  customer_choice: "The size you chose",
   net_metering_cap: "Net-metering limit",
   transformer_headroom: "Local transformer capacity",
   subsidy_tier_cap: "Subsidy category limit",
@@ -47,6 +48,8 @@ function bindingExplanation(binding: string | null, hasBill: boolean): string {
   switch (binding) {
     case "consumption_offset":
       return "Your recommendation is set by how much electricity you actually use — there's no benefit in generating far more than you consume.";
+    case "customer_choice":
+      return "Your system is the size you chose on the \"What's on your roof\" step.";
     case "usable_area":
       return hasBill
         ? "Your recommendation is set by the space available on your roof."
@@ -87,7 +90,8 @@ export function CalculationBreakdown({ assessment }: { assessment: Assessment })
   if (!usableArea && !maxKwp && ledger.length === 0 && conditions.length === 0) return null;
 
   const hasBill = ledger.some(
-    (entry) => entry.label === "consumption_offset" && entry.status === "ok"
+    (entry) =>
+      (entry.label === "consumption_offset" || entry.label === "customer_choice") && entry.status === "ok"
   );
   // Only worth mentioning when there is real room to grow.
   const showHeadroom = headroom != null && headroom > 0.5 && maxKwp != null;

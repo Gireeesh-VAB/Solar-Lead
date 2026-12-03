@@ -625,6 +625,26 @@ export function useCheckObstacles(checkId: string) {
   });
 }
 
+/** Recommended system size and the sizes around it ("What's on your
+ *  roof"). Lives under ["check", checkId] so a roof change (confirming or
+ *  marking an obstacle invalidates that key) refreshes the roof limit too. */
+export function useCheckSystemSize(checkId: string) {
+  return useQuery({
+    queryKey: ["check", checkId, "system-size"],
+    queryFn: () => api.getCheckSystemSize(checkId),
+    retry: 1,
+  });
+}
+
+/** Save the customer's chosen size; the next assessment sizes to it. */
+export function useChooseCheckSystemSize(checkId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (kw: number | null) => api.chooseCheckSystemSize(checkId, kw),
+    onSuccess: (data) => qc.setQueryData(["check", checkId, "system-size"], data),
+  });
+}
+
 /** The customer marking something that's really on their roof. Writes
  *  into the same typed obstacle store the AI pipeline uses, so the
  *  obstacles query is the only thing to invalidate — the merged list

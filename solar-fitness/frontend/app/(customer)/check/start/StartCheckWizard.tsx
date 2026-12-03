@@ -30,6 +30,7 @@ import {
   Crosshair,
   Gauge,
   IdCard,
+  IndianRupee,
   Loader2,
   MapPinned,
   Search,
@@ -42,6 +43,7 @@ import { RoofCropEditor } from "@/components/map/RoofCropEditor";
 import type { LatLngPoint } from "@/components/map/RoofBoundaryEditor";
 import { polygonCentroid } from "@/lib/geo/area";
 import { Badge, Card, Button } from "@/components/ui/Primitives";
+import { BudgetSlider } from "@/components/wizard/BudgetSlider";
 import { BuildingConfirmationPanel } from "@/components/wizard/BuildingConfirmationPanel";
 import { StepIndicator, type WizardStepMeta } from "@/components/wizard/StepIndicator";
 import { useT } from "@/lib/i18n/LanguageContext";
@@ -234,6 +236,8 @@ export function StartCheckWizard() {
   // page, still available for anyone who'd rather scan a bill than type
   // this). Optional: a check without one still runs.
   const [usn, setUsn] = useState("");
+  // "What is your budget for solar?" — whole ₹, optional (null = not given).
+  const [budgetInr, setBudgetInr] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const currentIndex = STEPS.findIndex((s) => s.key === step);
@@ -408,6 +412,7 @@ export function StartCheckWizard() {
         },
         ...consumptionInput,
         ...(usn.trim() ? { usn: usn.trim().toUpperCase() } : {}),
+        ...(budgetInr !== null && budgetInr > 0 ? { solarBudgetInr: budgetInr } : {}),
       });
       // Roof selected → scan it for obstacles (and let the customer review
       // them on the map) BEFORE the assessment, so the panels are laid out
@@ -777,6 +782,31 @@ export function StartCheckWizard() {
                         {usnError ?? "Optional — skip it and confirm it later instead."}
                       </span>
                     </p>
+                  </Card>
+                </motion.div>
+
+                <motion.div variants={stepVariants}>
+                  <Card className="p-4 transition-shadow duration-200 focus-within:shadow-[var(--shadow-float)]">
+                    <div className="mb-1.5 flex items-center gap-1.5">
+                      <IndianRupee size={15} strokeWidth={1.75} className="text-ink-faint" aria-hidden="true" />
+                      <p className="text-sm font-medium text-ink">
+                        {t("wizard.budgetCardTitle", "What is your budget for solar?")}
+                      </p>
+                    </div>
+                    <p className="mb-4 text-xs leading-relaxed text-ink-soft">
+                      Optional — slide or type the amount you&apos;re ready to spend, so installers can suggest a
+                      system that fits.
+                    </p>
+                    <BudgetSlider value={budgetInr} onChange={setBudgetInr} />
+                    {budgetInr !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setBudgetInr(null)}
+                        className="mt-2 text-xs text-ink-faint underline underline-offset-2 hover:text-ink"
+                      >
+                        Clear budget
+                      </button>
+                    )}
                   </Card>
                 </motion.div>
 

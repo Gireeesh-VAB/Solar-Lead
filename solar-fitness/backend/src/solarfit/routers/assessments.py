@@ -56,7 +56,7 @@ from solarfit import __version__ as engine_version
 from solarfit.auth import current_org
 from solarfit.db import session_scope
 from solarfit.domain.assessment import Condition, FitnessVerdict, VisionRefinement
-from solarfit.domain.constraint import CapacityResult
+from solarfit.domain.constraint import CapacityResult, Ceiling
 from solarfit.domain.site import RoofSiteType, Site, UsnCapture
 from solarfit.engine import (
     financials,
@@ -255,7 +255,10 @@ class AssessmentResponse(BaseModel):
 
 
 def _collect_ceilings_and_gates(
-    site, usable_area_m2: float, annual_consumption_kwh: float | None = None
+    site,
+    usable_area_m2: float,
+    annual_consumption_kwh: float | None = None,
+    chosen_system_kw: float | None = None,
 ) -> tuple[list, list]:
     """Rooftop-only product — both packs apply uniformly, no site-type
     conditionals here (matches §17's resolver discipline).
@@ -266,17 +269,33 @@ def _collect_ceilings_and_gates(
     assessment did before a bill could be captured: the system was then
     sized by roof area alone, and a household came back at tens of kWp it
     could never use.
+
+    `chosen_system_kw` is the size the customer picked on the "What's on
+    your roof" step (engine/system_size.py), having seen what their bill
+    and budget suggest. It takes the bill's place: the customer chose
+    knowingly. The roof and every physical/regulatory limit still apply,
+    so a choice bigger than the roof holds is cut to what fits.
     """
-    consumption_params = (
-        {"annual_consumption_kwh": annual_consumption_kwh}
-        if annual_consumption_kwh is not None
-        else {}
-    )
+    if chosen_system_kw is not None and chosen_system_kw > 0:
+        demand_ceiling = Ceiling(
+            constraint="customer_choice",
+            ceiling_kwp=float(chosen_system_kw),
+            reason=f"the {chosen_system_kw:g} kW system you chose",
+            kind="commercial",
+            status="ok",
+        )
+    else:
+        consumption_params = (
+            {"annual_consumption_kwh": annual_consumption_kwh}
+            if annual_consumption_kwh is not None
+            else {}
+        )
+        demand_ceiling = rooftop.consumption_offset_ceiling(site, consumption_params)
     ceilings = [
         universal.usable_area_ceiling(site, usable_area_m2),
         universal.evacuation_headroom_ceiling(site, {}),
         rooftop.net_metering_cap(site, {}),
-        rooftop.consumption_offset_ceiling(site, consumption_params),
+        demand_ceiling,
         rooftop.transformer_headroom_ceiling(site, {}),
         rooftop.subsidy_tier_cap(site, {}),  # already reads site.usn internally
     ]
@@ -807,6 +826,7 @@ def orchestrate_assessment(
         # off the domain Site because that contract is frozen Day 0 and
         # only the capacity path below needs it.
         bill_low, bill_high = sites_repo.get_bill_range(session, site_id)
+        chosen_system_kw = sites_repo.get_chosen_system_kw(session, site_id)
     if site is None or (owner_org is not None and site.owner_org != owner_org):
         raise SiteNotFoundError(f"Site {site_id} not found")
 
@@ -888,7 +908,7 @@ def orchestrate_assessment(
 
     _stage("sizing_system")
     ceilings, gates = _collect_ceilings_and_gates(
-        site, usable_area_m2, consumption.annual_kwh if consumption else None
+        site, usable_area_m2, consumption.annual_kwh if consumption else None, chosen_system_kw
     )
     capacity = resolver.resolve_capacity(ceilings)
 

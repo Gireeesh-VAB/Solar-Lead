@@ -915,6 +915,9 @@ export interface NewCheckInput {
    *  amount. Preferred over the ₹ pair above whenever both are given. */
   highestConsumptionKwh?: number;
   lowestConsumptionKwh?: number;
+  /** "What is your budget for solar?" — whole ₹, optional. Stored with the
+   *  site as entered; not used in sizing. */
+  solarBudgetInr?: number;
   roofType?: RoofType;
   roofMaterial?: RoofMaterial;
   roofSlope?: RoofSlope;
@@ -1222,6 +1225,46 @@ export interface RoofObstacles {
 
 export async function getCheckObstacles(checkId: string): Promise<RoofObstacles> {
   return apiFetch(`/app/checks/${checkId}/obstacles`);
+}
+
+/** One system size the customer can pick ("What's on your roof"). Figures
+ *  are estimates from the same placeholder cost/subsidy/tariff/yield the
+ *  result page uses. */
+export interface SystemSizeOption {
+  kw: number;
+  grossCostInr: number;
+  subsidyInr: number;
+  netCostInr: number;
+  annualGenerationKwh: number;
+  monthlySavingsInr: number;
+  /** Share of the yearly use this size generates; null without a bill. */
+  billCoveragePct: number | null;
+  /** Cost after subsidy fits the budget; null without a budget. */
+  withinBudget: boolean | null;
+  recommended: boolean;
+}
+
+export interface SystemSize {
+  recommendedKw: number | null;
+  /** What set the recommendation. */
+  limitedBy: "bill" | "budget" | "roof" | "typical" | null;
+  billKw: number | null;
+  budgetKw: number | null;
+  roofMaxKw: number | null;
+  annualConsumptionKwh: number | null;
+  budgetInr: number | null;
+  /** The size the customer chose, if any. The assessment sizes to it. */
+  chosenKw: number | null;
+  options: SystemSizeOption[];
+}
+
+export async function getCheckSystemSize(checkId: string): Promise<SystemSize> {
+  return apiFetch(`/app/checks/${checkId}/system-size`);
+}
+
+/** Save the customer's chosen size (null clears it). */
+export async function chooseCheckSystemSize(checkId: string, kw: number | null): Promise<SystemSize> {
+  return apiFetch(`/app/checks/${checkId}/system-size`, { method: "PUT", body: { kw } });
 }
 
 /** The customer marking something that's really on their roof. The tap

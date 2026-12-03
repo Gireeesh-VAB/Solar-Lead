@@ -48,13 +48,17 @@ from solarfit.domain.assessment import Obstacle, ObstacleType
 from solarfit.domain.site import RoofSiteType
 from solarfit.engine.panorama import build_scene_geometry
 from solarfit.engine.projection import WGS84_EPSG, utm_epsg_for
-from solarfit.packs import config_pack
+from solarfit.engine import system_size
+from solarfit.engine.area import compute_usable_roof
+from solarfit.engine.consumption import estimate_annual_consumption
+from solarfit.packs import config_pack, universal
 from solarfit.providers import manual, solar_api, usn_ocr
 from solarfit.providers.obstacle_detectors import clip_polygon_to_boundary
 from solarfit.providers.validation import GeometryRejected, geometry_confidence
 from solarfit.providers.vision import validate_obstacle_polygon
 from solarfit.repositories import assessments as assessments_repo
 from solarfit.repositories import audit as audit_repo
+from solarfit.repositories import financial_config as financial_config_repo
 from solarfit.repositories import installations as installations_repo
 from solarfit.repositories import notifications as notifications_repo
 from solarfit.repositories import obstacle_candidates as candidates_repo
@@ -140,6 +144,9 @@ class NewCheckInput(_CamelModel):
     # prefers these over converting the ₹ pair via a flat tariff.
     highest_consumption_kwh: float | None = Field(default=None, gt=0)
     lowest_consumption_kwh: float | None = Field(default=None, gt=0)
+    # "What is your budget for solar?" — whole ₹, optional, from the
+    # wizard's Review & start step. Stored as entered; not used in sizing.
+    solar_budget_inr: int | None = Field(default=None, gt=0, le=100_000_000)
 
     # Roof Information (customer self-report at intake) — a rough
     # description is enough to shape the initial feasibility check; the
@@ -734,6 +741,109 @@ def get_check_obstacles(
         obstacles=_obstacles_out(found, candidates_repo.ordinals_by_id(session, check_id)),
         pending=pending,
     )
+
+
+# --------------------------------------------------------------------- #
+# Recommended system size + the customer's choice ("What's on your roof")
+# --------------------------------------------------------------------- #
+
+
+class SystemSizeOptionOut(_CamelModel):
+    kw: int
+    gross_cost_inr: float
+    subsidy_inr: float
+    net_cost_inr: float
+    annual_generation_kwh: float
+    monthly_savings_inr: float
+    bill_coverage_pct: float | None = None
+    within_budget: bool | None = None
+    recommended: bool = False
+
+
+class SystemSizeOut(_CamelModel):
+    recommended_kw: int | None = None
+    # "bill", "budget", "roof" or "typical" — what set the recommendation.
+    limited_by: str | None = None
+    bill_kw: int | None = None
+    budget_kw: int | None = None
+    roof_max_kw: float | None = None
+    annual_consumption_kwh: float | None = None
+    budget_inr: float | None = None
+    chosen_kw: float | None = None
+    options: list[SystemSizeOptionOut] = Field(default_factory=list)
+
+
+class ChooseSystemSizeRequest(_CamelModel):
+    # None clears the choice (the assessment then sizes to the bill again).
+    kw: float | None = Field(default=None, gt=0, le=1000)
+
+
+def _annual_consumption_kwh(row) -> float | None:
+    """Yearly units from what the customer entered: their kWh pair when
+    given (the primary figure, FIN-03), else their ₹ bill pair (CON-05)."""
+    low_kwh, high_kwh = row.lowest_consumption_kwh, row.highest_consumption_kwh
+    if low_kwh and high_kwh and low_kwh > 0 and high_kwh > 0:
+        return (low_kwh + high_kwh) / 2.0 * 12
+    estimate = estimate_annual_consumption(row.monthly_bill_low_inr, row.monthly_bill_high_inr)
+    return estimate.annual_kwh if estimate else None
+
+
+def _system_size_out(session: Session, site, row) -> SystemSizeOut:
+    roof_max_kw: float | None = None
+    if site.boundary:
+        usable_m2 = compute_usable_roof(site).area_m2
+        roof_max_kw = universal.usable_area_ceiling(site, usable_m2).ceiling_kwp
+    assumptions = financial_config_repo.get_current(session).values
+    advice = system_size.advise(
+        site_type=site.site_type,
+        annual_consumption_kwh=_annual_consumption_kwh(row),
+        budget_inr=row.solar_budget_inr,
+        roof_max_kw=roof_max_kw,
+        export_tariff_inr_per_kwh=assumptions.get(
+            "export_tariff_inr_per_kwh", financial_config_repo.DEFAULT_ASSUMPTIONS["export_tariff_inr_per_kwh"]
+        ),
+    )
+    return SystemSizeOut(
+        recommended_kw=advice.recommended_kw,
+        limited_by=advice.limited_by,
+        bill_kw=advice.bill_kw,
+        budget_kw=advice.budget_kw,
+        roof_max_kw=round(advice.roof_max_kw, 1) if advice.roof_max_kw is not None else None,
+        annual_consumption_kwh=(
+            round(advice.annual_consumption_kwh) if advice.annual_consumption_kwh is not None else None
+        ),
+        budget_inr=advice.budget_inr,
+        chosen_kw=row.chosen_system_kw,
+        options=[SystemSizeOptionOut(**vars(o)) for o in advice.options],
+    )
+
+
+@router.get("/checks/{check_id}/system-size", response_model=SystemSizeOut)
+def get_check_system_size(
+    check_id: str,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[AuthenticatedUser, Depends(current_user)],
+) -> SystemSizeOut:
+    """The recommended system size for this roof, bill and budget, and the
+    sizes around it the customer can choose from instead. Database and
+    config-pack figures only: no outside calls."""
+    site, row = _readable_check_or_404(session, check_id, user)
+    return _system_size_out(session, site, row)
+
+
+@router.put("/checks/{check_id}/system-size", response_model=SystemSizeOut)
+def choose_check_system_size(
+    check_id: str,
+    payload: ChooseSystemSizeRequest,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[AuthenticatedUser, Depends(current_user)],
+) -> SystemSizeOut:
+    """Saves the size the customer chose. The next assessment sizes the
+    system to it (never beyond what the roof holds)."""
+    site, row = _owned_check_or_404(session, check_id, _individual_owner_org(user))
+    row.chosen_system_kw = payload.kw
+    session.flush()
+    return _system_size_out(session, site, row)
 
 
 # How long the API waits for the worker to scan one roof. The models are
@@ -1385,6 +1495,7 @@ def create_check(
             monthly_bill_high_inr=payload.monthly_bill_high_inr,
             highest_consumption_kwh=payload.highest_consumption_kwh,
             lowest_consumption_kwh=payload.lowest_consumption_kwh,
+            solar_budget_inr=payload.solar_budget_inr,
             roof_type=payload.roof_type,
             roof_material=payload.roof_material,
             roof_slope=payload.roof_slope,
