@@ -30,10 +30,12 @@ function reason(size: SystemSize): string {
   const units = size.annualConsumptionKwh ? Math.round(size.annualConsumptionKwh / 12) : null;
   const budget = size.budgetInr ? rupees(size.budgetInr) : null;
   switch (size.limitedBy) {
-    case "bill":
-      return budget
-        ? `Matches your electricity use (about ${inr.format(units ?? 0)} units a month), and fits your budget of ${budget}.`
-        : `Matches your electricity use (about ${inr.format(units ?? 0)} units a month).`;
+    case "bill": {
+      const use = size.monthlyBillInr
+        ? `your monthly bill of about ${rupees(size.monthlyBillInr)}`
+        : `your electricity use (about ${inr.format(units ?? 0)} units a month)`;
+      return budget ? `Matches ${use}, and fits your budget of ${budget}.` : `Matches ${use}.`;
+    }
     case "budget":
       return size.billKw
         ? `Your use needs about ${size.billKw} kW, but your budget of ${budget} covers up to ${Math.max(1, size.budgetKw ?? 1)} kW after the subsidy.`
@@ -118,8 +120,12 @@ export function SystemSizePicker({
       {selected && <SizeDetail option={selected} />}
 
       <p className="mt-3 text-xs leading-relaxed text-ink-faint">
-        Estimates. Panels are laid out for the size you choose, up to what fits on your roof; your installer
-        confirms the final size and price after the site visit.
+        Estimates{size.pricesExcludeGst ? ", excluding GST" : ""}.
+        {size.monthlyBillInr && size.savingsShareOfBill
+          ? ` Savings are about ${Math.round(size.savingsShareOfBill * 100)}% of your monthly bill.`
+          : ""}{" "}
+        Panels are laid out for the size you choose, up to what fits on your roof; your installer confirms the
+        final size and price after the site visit.
       </p>
     </section>
   );

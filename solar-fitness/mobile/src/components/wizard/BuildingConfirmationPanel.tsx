@@ -68,7 +68,7 @@ export function BuildingConfirmationPanel({
       </div>
 
       <div className="overflow-hidden rounded-xl border border-line shadow-sm">
-        <MapView pins={[]} center={centroid} height={240} roofBoundary={boundary} />
+        <MapView pins={[]} center={centroid} height={240} roofBoundary={boundary} lockToRoof={boundary} />
       </div>
 
       <div className="flex items-center gap-2">

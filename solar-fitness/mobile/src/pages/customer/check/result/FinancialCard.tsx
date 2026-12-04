@@ -77,7 +77,9 @@ export function FinancialCard({ financials }: { financials: FinancialEstimate | 
       </div>
 
       <div className="mt-3 flex items-center justify-between text-sm">
-        <span className="text-ink-soft">Total project cost</span>
+        <span className="text-ink-soft">
+          Total project cost{financials.methodNotes?.includes("excluding GST") ? " (excl. GST)" : ""}
+        </span>
         <span className="font-medium tabular text-ink">
           {financials.totalProjectCostInr != null ? formatInr(financials.totalProjectCostInr) : "—"}
         </span>
@@ -117,8 +119,7 @@ export function FinancialCard({ financials }: { financials: FinancialEstimate | 
           <p className="pt-1 text-[11px] text-ink-faint">
             An indicative estimate based on standard cost and tariff assumptions, not a vendor quote — final pricing
             is confirmed during your site survey.
-          </p>
-        </div>
+          </p>        </div>
       </TechnicalDetails>
     </Card>
   );

@@ -424,6 +424,9 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
           center={{ lat: check.location.lat, lng: check.location.lng }}
           height="clamp(320px, 55dvh, 460px)"
           roofBoundary={check.boundary ?? undefined}
+          // The roof is confirmed by now: keep the map on it (no panning
+          // away, no zooming out). Zooming in to mark small things still works.
+          lockToRoof={check.boundary ?? undefined}
           roofObstacles={applied.map((o) => ({ id: o.id, polygon: o.polygon, number: o.number }))}
           // The detection being edited is drawn by the editor below instead.
           pendingRoofObstacles={pending

@@ -16,8 +16,8 @@ each push; `node_modules`, build output and the APK are left out — run `npm in
 | 3 | Customer: home, my checks, profile, processing, enquiry | done |
 | 4 | Customer: new check, roof boundary, obstacles (maps) | done (maps not yet tried with a key) |
 | 5 | Customer: result, savings, shading, 3D, installation | done (3D tested with faked height / satellite picture) |
-| 6 | Vendor screens | next |
-| 7 | Final APK and install guide | |
+| 6 | Vendor: dashboard, jobs, job survey forms with photos, capture, installations, submissions, service area, profile, settings | done (map drawing and camera not yet tried on a phone) |
+| 7 | Final APK and install guide (`INSTALL.md`) | done 2026-12-04 (7.18 MB debug APK; needs a server and a Maps key before real use) |
 
 ## Folders
 
@@ -85,6 +85,24 @@ Changes to the copied map code, each marked "Mobile app:" in the file:
 - 3D tests: `node --test src/components/solar-viewer/adapter/adapter.test.mjs` (39 tests).
 - Opening 3D asks the server for the building height and a satellite picture: both are paid Google requests.
 
+## Vendor screens (stage 6)
+
+- Tabs: Dashboard, Jobs, Installs, Profile (`shells/VendorShell.tsx`). Submissions, service area and settings (in the
+  website's sidebar) open from the Profile screen's menu. Ionic tabs remember the last screen in each tab: tapping a tab
+  again goes back to its list.
+- `pages/vendor/VendorRoutes.tsx` stands in for the website's server pages (job, capture, submission, profile): same
+  content, loaded on the phone. `JobDetailContent.tsx`, `SubmissionDetailContent.tsx`, `ProfileOverview.tsx` are those
+  pages as plain components. The other files under `pages/vendor`, `components/vendor` and `components/field` are
+  website copies.
+- Phone layout: the job's **Actions** (accept / start / capture / submit) and the installation's **Stage** card come
+  right after the summary instead of below every form (the website's right-hand column).
+- The capture screen (boundary on the map, USN) hides the tab bar, like the customer map screens. Loading its map is a
+  paid Google request.
+- Photos (meter / DB, obstacle survey, installation progress) use the phone's camera or gallery through the normal file
+  picker (Capacitor's web view opens the camera; no extra permission is declared). `lib/native/photo.ts` shrinks each
+  photo to at most 1600 px (JPEG) before upload: the server keeps photos as text in the job record with no size limit,
+  and a 10 MB camera photo becomes about 0.5 MB.
+
 ## Redirects
 
 `lib/compat/SafeNavigate.tsx` replaces React Router's `<Navigate>` everywhere. Ionic keeps old screens mounted and
@@ -129,6 +147,8 @@ Output: `release\solar-lead-debug.apk`. It is a **debug** build signed with a de
 `E:\Android-tools\android-user`: fine for testing, not for the Play Store.
 
 ## Install on a phone
+
+Full guide, for whoever installs the app: [INSTALL.md](INSTALL.md). In short:
 
 1. Gmail blocks `.apk` files (also inside a zip). Upload the APK to Google Drive and share the link.
 2. On the phone open the link, download, and allow "Install unknown apps" for the browser or Drive when asked.

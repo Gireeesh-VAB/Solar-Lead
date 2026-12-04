@@ -89,6 +89,7 @@ export function ResultMap({
         restrictedZones={restrictedZones}
         roofSegments={roofSegments}
         roofBoundary={roofBoundary}
+        lockToRoof={roofBoundary}
         layerVisibility={visibility}
       />
 
