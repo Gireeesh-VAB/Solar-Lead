@@ -9,6 +9,7 @@ import {
 } from "@vis.gl/react-google-maps";
 import { MapPin } from "lucide-react";
 import { RoofBoundaryEditor, type LatLngPoint } from "./RoofBoundaryEditor";
+import { boxCenter, fitZoom, paddedRoofBox } from "@/lib/geo/mapLock";
 import {
   SolarPanelOverlay,
   type LayerVisibility,
@@ -181,6 +182,62 @@ function ViewportSync({ center, zoom }: { center: { lat: number; lng: number } |
   return null;
 }
 
+/** Locks the map to a confirmed roof: frames the roof, then stops the
+ *  customer panning away from it or zooming out past that framing.
+ *  Zooming in (to mark a small obstacle, say) and moving around inside
+ *  the framed area stay allowed. Re-frames when the map changes size
+ *  (a phone turned sideways), and removes the lock when unmounted. */
+function LockToRoof({ roof }: { roof: { lat: number; lng: number }[] }) {
+  const map = useMap();
+  const key = roof.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(";");
+
+  useEffect(() => {
+    const box = paddedRoofBox(roof);
+    if (!map || !box) return;
+    const div = map.getDiv();
+    let idle: google.maps.MapsEventListener | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastSize = "";
+
+    const frame = () => {
+      const w = div.clientWidth;
+      const h = div.clientHeight;
+      const size = `${w}x${h}`;
+      if (!w || !h || size === lastSize) return; // hidden, or nothing changed
+      lastSize = size;
+      const zoom = fitZoom(box, w, h, 15, MAX_USEFUL_ZOOM);
+      idle?.remove();
+      // Lift the old lock first, or it would block moving to the new framing.
+      map.setOptions({ restriction: null, minZoom: null });
+      map.setCenter(boxCenter(box));
+      map.setZoom(zoom);
+      idle = google.maps.event.addListenerOnce(map, "idle", () => {
+        const view = map.getBounds();
+        if (!view) return;
+        map.setOptions({ restriction: { latLngBounds: view, strictBounds: true }, minZoom: zoom });
+      });
+    };
+
+    frame();
+    const watcher = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(frame, 150);
+    });
+    watcher.observe(div);
+
+    return () => {
+      clearTimeout(timer);
+      watcher.disconnect();
+      idle?.remove();
+      map.setOptions({ restriction: null, minZoom: null });
+    };
+    // Keyed on the rounded corner string, not the array identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, key]);
+
+  return null;
+}
+
 export function MapView({
   pins,
   height = 420,
@@ -203,6 +260,7 @@ export function MapView({
   draggableCursor,
   disableDoubleClickZoom,
   draggable,
+  lockToRoof,
   hint,
   children,
 }: {
@@ -265,6 +323,10 @@ export function MapView({
    *  that ambiguity entirely; the map still zooms via scroll/pinch/the
    *  on-screen controls, just doesn't pan from a click-drag. */
   draggable?: boolean;
+  /** A confirmed roof outline. When given (3+ corners), the map frames
+   *  this roof and is locked to it: no panning away and no zooming out
+   *  past the roof. Zooming in still works. */
+  lockToRoof?: { lat: number; lng: number }[];
   /** Overrides the caption in the top strip. `interactive` maps' default
    *  wording is about placing the location pin; a screen that reuses the
    *  same tap-to-place plumbing for something else (marking rooftop
@@ -292,6 +354,7 @@ export function MapView({
   }, [center, pins]);
 
   const zoom = pins.length > 1 ? MULTI_PIN_ZOOM : BUILDING_ZOOM;
+  const locked = (lockToRoof?.length ?? 0) >= 3;
 
   const handleMapClick = useCallback(
     (e: { detail: { latLng: { lat: number; lng: number } | null } }) => {
@@ -354,8 +417,16 @@ export function MapView({
               never out) — ViewportSync only pans. Multi-pin portfolio
               views have no ZoomToBestImagery, so they get a fixed zoom
               here instead; a portfolio should stay zoomed out. */}
-          <ViewportSync center={focus} zoom={pins.length > 1 ? zoom : undefined} />
-          {pins.length <= 1 && <ZoomToBestImagery point={focus} />}
+          {locked ? (
+            // A locked map frames the roof itself; the follow/zoom helpers
+            // below would fight that framing.
+            <LockToRoof roof={lockToRoof!} />
+          ) : (
+            <>
+              <ViewportSync center={focus} zoom={pins.length > 1 ? zoom : undefined} />
+              {pins.length <= 1 && <ZoomToBestImagery point={focus} />}
+            </>
+          )}
 
           {pins.map((p) => {
             const isDraggablePin = interactive && !!onMove && pins.length === 1;

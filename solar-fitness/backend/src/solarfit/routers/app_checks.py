@@ -48,7 +48,7 @@ from solarfit.domain.assessment import Obstacle, ObstacleType
 from solarfit.domain.site import RoofSiteType
 from solarfit.engine.panorama import build_scene_geometry
 from solarfit.engine.projection import WGS84_EPSG, utm_epsg_for
-from solarfit.engine import system_size
+from solarfit.engine import pricing, system_size
 from solarfit.engine.area import compute_usable_roof
 from solarfit.engine.consumption import estimate_annual_consumption
 from solarfit.packs import config_pack, universal
@@ -770,6 +770,12 @@ class SystemSizeOut(_CamelModel):
     annual_consumption_kwh: float | None = None
     budget_inr: float | None = None
     chosen_kw: float | None = None
+    # The typical monthly bill the size and savings came from (bill pair,
+    # else units x tariff); None without either.
+    monthly_bill_inr: float | None = None
+    # Savings = this share of the monthly bill (when the bill is known).
+    savings_share_of_bill: float | None = None
+    prices_exclude_gst: bool = True
     options: list[SystemSizeOptionOut] = Field(default_factory=list)
 
 
@@ -794,6 +800,9 @@ def _system_size_out(session: Session, site, row) -> SystemSizeOut:
         usable_m2 = compute_usable_roof(site).area_m2
         roof_max_kw = universal.usable_area_ceiling(site, usable_m2).ceiling_kwp
     assumptions = financial_config_repo.get_current(session).values
+    monthly_bill = pricing.monthly_bill_inr(
+        row.monthly_bill_low_inr, row.monthly_bill_high_inr, row.lowest_consumption_kwh, row.highest_consumption_kwh
+    )
     advice = system_size.advise(
         site_type=site.site_type,
         annual_consumption_kwh=_annual_consumption_kwh(row),
@@ -802,6 +811,8 @@ def _system_size_out(session: Session, site, row) -> SystemSizeOut:
         export_tariff_inr_per_kwh=assumptions.get(
             "export_tariff_inr_per_kwh", financial_config_repo.DEFAULT_ASSUMPTIONS["export_tariff_inr_per_kwh"]
         ),
+        monthly_bill_inr=monthly_bill,
+        roof_type=row.roof_type,
     )
     return SystemSizeOut(
         recommended_kw=advice.recommended_kw,
@@ -814,6 +825,9 @@ def _system_size_out(session: Session, site, row) -> SystemSizeOut:
         ),
         budget_inr=advice.budget_inr,
         chosen_kw=row.chosen_system_kw,
+        monthly_bill_inr=round(monthly_bill) if monthly_bill is not None else None,
+        savings_share_of_bill=config_pack.get_savings_share_of_monthly_bill() if monthly_bill is not None else None,
+        prices_exclude_gst=bool(config_pack.get_system_pricing().get("prices_exclude_gst")),
         options=[SystemSizeOptionOut(**vars(o)) for o in advice.options],
     )
 

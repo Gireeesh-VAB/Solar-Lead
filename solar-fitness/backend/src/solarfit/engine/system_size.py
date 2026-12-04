@@ -6,15 +6,16 @@ customer can pick the size they want: "3 kW is recommended, or choose
 routers/assessments.py::_collect_ceilings_and_gates).
 
 The recommendation is the smaller of
-  - what their electricity use needs (CON-05's own formula: annual units
-    x target offset ratio / assumed yield), and
+  - what their monthly bill needs (the Punarvi calculator's rule, see
+    engine/pricing.py::kw_for_monthly_bill), and
   - what their budget pays for after the subsidy,
 and never more than the roof holds. With neither a bill nor a budget it
 falls back to a typical home size, and says so.
 
-Every figure here is an estimate from the config pack's placeholder cost,
-subsidy, tariff and yield — the same ones the result page uses — not a
-vendor quote.
+Prices, subsidy and savings come from engine/pricing.py (the Punarvi price
+list, excluding GST) — the same figures the result page uses — not a
+vendor quote. Savings are 85% of the monthly bill for every size (the
+user's choice); without a bill they fall back to units generated.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from solarfit.engine import pricing
 from solarfit.packs import config_pack
 
 TYPICAL_HOME_KW = 3
@@ -56,17 +58,15 @@ class SizeAdvice:
     roof_max_kw: float | None
     annual_consumption_kwh: float | None
     budget_inr: float | None
+    monthly_bill_inr: float | None = None
     options: list[SizeOption] = field(default_factory=list)
 
 
-def cost_for(kw: float, site_type: str) -> tuple[float, float, float]:
+def cost_for(kw: float, site_type: str, roof_type: str | None = None) -> tuple[float, float, float]:
     """(cost before subsidy, subsidy, cost after subsidy) for a system size —
-    the same placeholder figures engine/financials.py uses."""
-    gross = sum(config_pack.get_installation_cost_inr_per_kwp().values()) * kw
-    scheme = config_pack.get_subsidy_scheme()
-    subsidy = 0.0
-    if site_type in scheme["eligible_site_types"]:
-        subsidy = min(min(kw, scheme["max_capacity_kwp"]) * scheme["inr_per_kwp"], scheme["max_amount_inr"])
+    the same figures engine/financials.py uses (engine/pricing.py)."""
+    gross = pricing.system_price_inr(kw, site_type, roof_type)
+    subsidy = pricing.subsidy_inr(kw, site_type) or 0.0
     return gross, subsidy, gross - subsidy
 
 
@@ -77,17 +77,18 @@ def kw_for_consumption(annual_kwh: float) -> int:
     return max(1, round(annual_kwh * ratio / yield_kwh))
 
 
-def kw_for_budget(budget_inr: float, site_type: str, *, limit: int = 1000) -> int:
+def kw_for_budget(budget_inr: float, site_type: str, roof_type: str | None = None, *, limit: int = 1000) -> int:
     """Largest whole kW whose cost after subsidy fits the budget (0 if even
     1 kW does not)."""
     kw = 0
-    while kw < limit and cost_for(kw + 1, site_type)[2] <= budget_inr:
+    while kw < limit and cost_for(kw + 1, site_type, roof_type)[2] <= budget_inr:
         kw += 1
     return kw
 
 
 def monthly_savings(generation_kwh: float, annual_consumption_kwh: float | None, export_tariff: float | None) -> float:
-    """Rough monthly saving. With the customer's use known, units they use
+    """Fallback monthly saving when no bill is known (with a bill, savings
+    are 85% of it: engine/pricing.py::monthly_savings_from_bill). With the customer's use known, units they use
     themselves save the retail tariff and the surplus earns only the export
     rate — so a system far bigger than the home does not "save" more than
     the bill. Without it, every unit counts at the retail tariff (what the
@@ -107,9 +108,18 @@ def advise(
     budget_inr: float | None,
     roof_max_kw: float | None,
     export_tariff_inr_per_kwh: float | None = None,
+    monthly_bill_inr: float | None = None,
+    roof_type: str | None = None,
 ) -> SizeAdvice:
-    bill_kw = kw_for_consumption(annual_consumption_kwh) if annual_consumption_kwh else None
-    budget_kw = kw_for_budget(budget_inr, site_type) if budget_inr else None
+    # The bill sets the size (Punarvi rule); with only yearly units known
+    # (callers normally turn units into a bill first), the units formula.
+    if monthly_bill_inr:
+        bill_kw: int | None = pricing.kw_for_monthly_bill(monthly_bill_inr)
+    elif annual_consumption_kwh:
+        bill_kw = kw_for_consumption(annual_consumption_kwh)
+    else:
+        bill_kw = None
+    budget_kw = kw_for_budget(budget_inr, site_type, roof_type) if budget_inr else None
     roof_whole = math.floor(roof_max_kw) if roof_max_kw is not None else None
 
     if roof_whole is not None and roof_whole < 1:
@@ -122,6 +132,7 @@ def advise(
             roof_max_kw=roof_max_kw,
             annual_consumption_kwh=annual_consumption_kwh,
             budget_inr=budget_inr,
+            monthly_bill_inr=monthly_bill_inr,
         )
 
     if bill_kw is not None and budget_kw is not None:
@@ -145,8 +156,13 @@ def advise(
     yield_kwh = config_pack.get_consumption_offset_assumed_yield()
     options = []
     for kw in sizes:
-        gross, subsidy, net = cost_for(kw, site_type)
+        gross, subsidy, net = cost_for(kw, site_type, roof_type)
         generation = kw * yield_kwh
+        saving = (
+            pricing.monthly_savings_from_bill(monthly_bill_inr)
+            if monthly_bill_inr
+            else monthly_savings(generation, annual_consumption_kwh, export_tariff_inr_per_kwh)
+        )
         options.append(
             SizeOption(
                 kw=kw,
@@ -154,9 +170,7 @@ def advise(
                 subsidy_inr=round(subsidy),
                 net_cost_inr=round(net),
                 annual_generation_kwh=round(generation),
-                monthly_savings_inr=round(
-                    monthly_savings(generation, annual_consumption_kwh, export_tariff_inr_per_kwh)
-                ),
+                monthly_savings_inr=round(saving),
                 bill_coverage_pct=(
                     round(generation / annual_consumption_kwh * 100) if annual_consumption_kwh else None
                 ),
@@ -173,5 +187,6 @@ def advise(
         roof_max_kw=roof_max_kw,
         annual_consumption_kwh=annual_consumption_kwh,
         budget_inr=budget_inr,
+        monthly_bill_inr=monthly_bill_inr,
         options=options,
     )

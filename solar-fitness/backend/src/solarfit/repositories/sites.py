@@ -627,6 +627,18 @@ def get_chosen_system_kw(session: Session, site_id: str | uuid.UUID) -> float | 
     return row.chosen_system_kw if row is not None else None
 
 
+def get_roof_type(session: Session, site_id: str | uuid.UUID) -> str | None:
+    """The roof type the customer gave (RCC_CONCRETE, METAL_SHEET, ...), or
+    None — picks the mounting rate for non-residential prices
+    (engine/pricing.py). Same reasoning as get_chosen_system_kw() above."""
+    try:
+        key = uuid.UUID(str(site_id))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    row = session.get(SiteRow, key)
+    return row.roof_type if row is not None else None
+
+
 def update_usn(session: Session, site_id: str | uuid.UUID, *, usn: str, usn_source: str) -> Site:
     """USN-01..04. Persists a captured usn/usn_source onto an existing
     site — the write-side counterpart create()'s own usn/usn_source

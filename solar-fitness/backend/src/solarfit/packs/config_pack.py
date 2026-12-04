@@ -317,6 +317,23 @@ def get_installation_cost_inr_per_kwp(*, pack: str = "rooftop_v1") -> dict[str, 
     return {k: float(v) for k, v in load_pack(pack)["installation_cost_inr_per_kwp"].items()}
 
 
+def get_system_pricing(*, pack: str = "rooftop_v1") -> dict:
+    """FIN-01. The system price list (Punarvi calculator) — see
+    engine/pricing.py, the only reader."""
+    return dict(load_pack(pack)["system_pricing"])
+
+
+def get_bill_sizing(*, pack: str = "rooftop_v1") -> dict:
+    """Recommended kW from the monthly bill (Punarvi calculator) — see
+    engine/pricing.py::kw_for_monthly_bill."""
+    return dict(load_pack(pack)["bill_sizing"])
+
+
+def get_savings_share_of_monthly_bill(*, pack: str = "rooftop_v1") -> float:
+    """Monthly savings as a share of the monthly bill (Punarvi calculator)."""
+    return float(load_pack(pack)["savings_share_of_monthly_bill"])
+
+
 def get_subsidy_scheme(*, pack: str = "rooftop_v1") -> dict:
     """FIN-01. eligible_site_types/inr_per_kwp/max_capacity_kwp/
     max_amount_inr — a central-scheme approximation, not a real

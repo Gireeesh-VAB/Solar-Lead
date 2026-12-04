@@ -535,13 +535,11 @@ ml_cv_max_folds: 5
 # for the promotion-vs-baseline comparison. Placeholder.
 ml_test_split_fraction: 0.2
 
-# FIN-01 — engine/financials.py's cost estimate, INR per kWp of
-# recommended capacity. A blended placeholder split (roughly current
-# Indian rooftop market rates as of writing, ~50-60k INR/kWp all-in),
-# NOT a real vendor quote — see FinancialFeasibilityOut's own docstring
-# for the distinction between this engine ESTIMATE and an admin-entered
-# real quote. Replace with region/vendor-specific pricing before this
-# drives anything but an indicative figure.
+# FIN-01 — how the system price is SPLIT into line items on the result
+# page (panels, inverter, ...). Since 2026-12-04 these are only the
+# shares of the total: the total itself comes from `system_pricing`
+# below (engine/pricing.py). The old values (55,000/kWp all-in) are kept
+# as the proportions.
 installation_cost_inr_per_kwp:
   panel: 28000.0
   inverter: 8000.0
@@ -549,15 +547,86 @@ installation_cost_inr_per_kwp:
   electrical_material: 5000.0
   installation_labor: 8000.0
 
-# FIN-01 — central subsidy scheme approximation (shaped after PM Surya
-# Ghar's structure: per-kWp amount, capped both per-kWp-capacity and in
-# absolute INR, residential-only). Placeholder rates — real scheme
-# amounts vary by state/revision and should replace this before a
-# customer-facing number is treated as a quote rather than an estimate.
+# FIN-01 — system price, from the Punarvi Energies website calculator
+# (assets/solar-calculator/calculator.js + pricing.js, Nov 2026). Prices
+# EXCLUDE GST and other taxes, as on that calculator. engine/pricing.py
+# reads these; engine/financials.py (result page) and engine/system_size.py
+# ("Choose your system size") both use it, so the two always agree.
+system_pricing:
+  source: "Punarvi Energies price list (Nov 2026)"
+  prices_exclude_gst: true
+  # Residential: package price for each whole kW. Between two sizes the
+  # price is interpolated; below 1 kW it is pro rata at the 1 kW rate.
+  residential_package_inr:
+    1: 80000
+    2: 144000
+    3: 206400
+    4: 259600
+    5: 324500
+    6: 389400
+    7: 454300
+    8: 519200
+    9: 584100
+    10: 649000
+  # Above 10 kW the calculator says "custom quote"; the app continues at
+  # the 5-10 kW rate (user's choice, 2026-12-04), marked as an estimate.
+  residential_above_table_inr_per_kw: 64900
+  # Commercial / industrial / government: a price per kW, by panel type
+  # and mounting. The app uses non-DCR (user's choice, 2026-12-04).
+  business_module: non_dcr
+  business_dcr_inr_per_kw: 50000
+  # Each band: the rate for systems BELOW `below_kw` (null = no upper end).
+  business_non_dcr_inr_per_kw:
+    rcc:
+      - {below_kw: null, inr_per_kw: 50000}
+    roof_sheet:
+      - {below_kw: 50, inr_per_kw: 46000}
+      - {below_kw: 100, inr_per_kw: 36000}
+      - {below_kw: 1000, inr_per_kw: 30000}
+      - {below_kw: null, inr_per_kw: 28000}
+    ground:
+      - {below_kw: 50, inr_per_kw: 60000}
+      - {below_kw: 500, inr_per_kw: 38000}
+      - {below_kw: 1000, inr_per_kw: 34000}
+      - {below_kw: null, inr_per_kw: 32000}
+  # The customer's roof type picks the mounting; anything else is RCC.
+  mounting_by_roof_type:
+    RCC_CONCRETE: rcc
+    TERRACE: rcc
+    METAL_SHEET: roof_sheet
+    GI_SHEET: roof_sheet
+    ASBESTOS_SHEET: roof_sheet
+    TILED: roof_sheet
+    GROUND_MOUNTED: ground
+  default_mounting: rcc
+
+# Recommended size from the monthly bill (Punarvi calculator): a bill
+# below 1,500 -> 1 kW; up to 3,000 -> 3 kW; above that 1 kW per 1,000
+# (rounded up). Bills given only as units are turned into rupees at
+# electricity_tariff_inr_per_kwh.
+bill_sizing:
+  one_kw_below_inr: 1500
+  three_kw_up_to_inr: 3000
+  inr_per_kw_above: 1000
+
+# Monthly savings = this share of the customer's monthly bill (Punarvi
+# calculator; user's choice 2026-12-04). Used whenever a bill (or units)
+# is known; otherwise savings fall back to units generated x tariff.
+savings_share_of_monthly_bill: 0.85
+
+# FIN-01 — PM Surya Ghar: Muft Bijli Yojana central subsidy, residential
+# only: Rs 30,000 per kW for the first 2 kW and Rs 18,000 for the 3rd kW,
+# at most Rs 78,000 (1 kW = 30,000; 2 kW = 60,000; 3 kW or more = 78,000,
+# the same figures as the Punarvi calculator).
 subsidy_scheme:
-  name: "Central Government Rooftop Solar Subsidy Scheme"
+  name: "PM Surya Ghar: Muft Bijli Yojana (central subsidy)"
   eligible_site_types: ["ROOFTOP_RESIDENTIAL"]
-  inr_per_kwp: 18000.0
+  # Each slice of capacity up to `up_to_kwp` earns its own rate.
+  tiers:
+    - {up_to_kwp: 2.0, inr_per_kwp: 30000.0}
+    - {up_to_kwp: 3.0, inr_per_kwp: 18000.0}
+  # Rate of the first slice (kept for the API's subsidy_rate_inr_per_kwp).
+  inr_per_kwp: 30000.0
   max_capacity_kwp: 3.0
   max_amount_inr: 78000.0
 

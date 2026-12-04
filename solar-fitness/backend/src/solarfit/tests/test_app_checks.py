@@ -648,8 +648,9 @@ def test_create_check_with_non_positive_solar_budget_is_rejected(client, make_au
 
 
 def test_system_size_recommends_from_bill_and_budget(client, make_auth_header):
-    """Bill ₹1,500-₹2,100/month (avg ₹1,800 = 225 units at ₹8) is about
-    2,700 units a year -> 2 kW; a ₹10 lakh budget does not limit it."""
+    """Bill ₹1,500-₹2,100/month (avg ₹1,800): the Punarvi rule gives 3 kW
+    for a ₹1,500-₹3,000 bill; a ₹10 lakh budget does not limit it. Every
+    size saves 85% of the bill; prices come from the price list."""
     headers = make_auth_header(role="customer", owner_org=None)
     body = _new_check_body(monthlyBillLowInr=1500, monthlyBillHighInr=2100, solarBudgetInr=1_000_000)
     check_id = client.post("/app/checks", json=body, headers=headers).json()["id"]
@@ -658,16 +659,24 @@ def test_system_size_recommends_from_bill_and_budget(client, make_auth_header):
 
     assert response.status_code == 200
     out = response.json()
-    assert out["billKw"] == 2
-    assert out["recommendedKw"] == 2
+    assert out["billKw"] == 3
+    assert out["recommendedKw"] == 3
     assert out["limitedBy"] == "bill"
     assert out["chosenKw"] is None
     assert out["roofMaxKw"] > 0
-    assert [o["kw"] for o in out["options"] if o["recommended"]] == [2]
+    assert out["monthlyBillInr"] == 1800
+    assert out["savingsShareOfBill"] == 0.85
+    assert out["pricesExcludeGst"] is True
+    assert [o["kw"] for o in out["options"] if o["recommended"]] == [3]
     assert all(o["withinBudget"] is not None for o in out["options"])
+    three = next(o for o in out["options"] if o["kw"] == 3)
+    assert (three["grossCostInr"], three["subsidyInr"], three["netCostInr"]) == (206400, 78000, 128400)
+    assert {o["monthlySavingsInr"] for o in out["options"]} == {1530}
 
 
-def test_system_size_prefers_the_kwh_pair_over_the_bill(client, make_auth_header):
+def test_system_size_uses_the_rupee_bill_and_the_kwh_pair_for_use(client, make_auth_header):
+    """With both given, the ₹ bill sets the size and savings (the Punarvi
+    rule works from the bill) and the kWh pair the yearly use."""
     headers = make_auth_header(role="customer", owner_org=None)
     body = _new_check_body(
         lowestConsumptionKwh=400, highestConsumptionKwh=500, monthlyBillLowInr=100, monthlyBillHighInr=100
@@ -677,6 +686,21 @@ def test_system_size_prefers_the_kwh_pair_over_the_bill(client, make_auth_header
     out = client.get(f"/app/checks/{check_id}/system-size", headers=headers).json()
 
     assert out["annualConsumptionKwh"] == 5400
+    assert out["monthlyBillInr"] == 100
+    assert out["billKw"] == 1
+
+
+def test_system_size_from_units_only_turns_them_into_a_bill(client, make_auth_header):
+    """Only the kWh pair: 450 units a month at the pack's ₹8 = ₹3,600 -> 4 kW."""
+    headers = make_auth_header(role="customer", owner_org=None)
+    body = _new_check_body(lowestConsumptionKwh=400, highestConsumptionKwh=500)
+    body.pop("monthlyBillLowInr", None)
+    body.pop("monthlyBillHighInr", None)
+    check_id = client.post("/app/checks", json=body, headers=headers).json()["id"]
+
+    out = client.get(f"/app/checks/{check_id}/system-size", headers=headers).json()
+
+    assert out["monthlyBillInr"] == 3600
     assert out["billKw"] == 4
 
 

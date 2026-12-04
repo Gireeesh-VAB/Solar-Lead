@@ -1255,6 +1255,11 @@ export interface SystemSize {
   budgetInr: number | null;
   /** The size the customer chose, if any. The assessment sizes to it. */
   chosenKw: number | null;
+  /** The typical monthly bill the size and savings came from (₹), if known. */
+  monthlyBillInr?: number | null;
+  /** Savings = this share of the monthly bill (0.85), when the bill is known. */
+  savingsShareOfBill?: number | null;
+  pricesExcludeGst?: boolean;
   options: SystemSizeOption[];
 }
 

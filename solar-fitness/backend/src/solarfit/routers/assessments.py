@@ -64,6 +64,7 @@ from solarfit.engine import (
     generation,
     panel_packing,
     panel_validation,
+    pricing,
     resolver,
 )
 from solarfit.engine import ml_score as ml_score_engine
@@ -827,6 +828,9 @@ def orchestrate_assessment(
         # only the capacity path below needs it.
         bill_low, bill_high = sites_repo.get_bill_range(session, site_id)
         chosen_system_kw = sites_repo.get_chosen_system_kw(session, site_id)
+        # FIN-01's price and savings inputs (engine/pricing.py).
+        roof_type = sites_repo.get_roof_type(session, site_id)
+        kwh_low, kwh_high = sites_repo.get_consumption_range(session, site_id)
     if site is None or (owner_org is not None and site.owner_org != owner_org):
         raise SiteNotFoundError(f"Site {site_id} not found")
 
@@ -950,6 +954,8 @@ def orchestrate_assessment(
         site.site_type,
         capacity.recommended_kwp,
         (generation_estimate or {}).get("estimated_kwh_per_year"),
+        roof_type=roof_type,
+        monthly_bill_inr=pricing.monthly_bill_inr(bill_low, bill_high, kwh_low, kwh_high),
     )
 
     # CAL-05 — wired in for real (was flagged "not wired into the router
