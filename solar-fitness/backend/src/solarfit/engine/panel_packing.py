@@ -60,6 +60,8 @@ from dataclasses import dataclass
 from shapely.affinity import rotate
 from shapely.geometry import Polygon, box
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from solarfit.packs import config_pack
 
@@ -371,12 +373,407 @@ def to_wgs84_rings(layout: PackedLayout, epsg: int) -> list[list[tuple[float, fl
     ]
 
 
+# ---------------------------------------------------------------------------
+# One neat block
+# ---------------------------------------------------------------------------
+#
+# pack_panels() fills every spot a panel fits, so a roof cut up by an obstacle
+# gets rows of different lengths scattered round it. pack_block() lays the
+# system as ONE organised block instead: straight rows, the same number of
+# panels in each with the columns lined up (only the last row may be shorter
+# when the count does not divide evenly), rows the smallest shade-free gap
+# apart (row_gap_m), as few rows as possible — one row when it fits — and the
+# block as near the middle of the usable roof as it can sit. When the whole
+# system does not fit as one block, the block holds as many panels as fit.
+#
+# Finding where a block fits: the usable polygon is sampled on a fine grid
+# (cell centres inside or not), and a summed-area table answers "does this
+# rectangle lie wholly inside?" for every position at once. The chosen
+# position is then checked exactly, panel by panel, against the polygon.
+
+# Grid cell for the fit search (metres); coarser on big roofs to bound the work.
+_BLOCK_CELL_M = 0.05
+_BLOCK_MAX_CELLS_PER_SIDE = 500
+# Nearest-to-centre positions checked exactly before a shape is given up on.
+_BLOCK_EXACT_TRIES = 50
+# Upper bound on block shapes tried for one facing/orientation (very large roofs).
+_BLOCK_MAX_SHAPES = 3000
+
+
+def panels_for_kwp(kwp: float | None, panel_watts: float | None = None) -> int:
+    """Panels a system of `kwp` needs: rounded UP, like select_for_target_capacity()
+    (3 kW of 540 W -> 6 panels = 3.24 kWp). 0 for no / non-positive size."""
+    if not kwp or kwp <= 0:
+        return 0
+    watts = float(panel_watts or config_pack.get_panel_packing_params()["panel_watts"])
+    return math.ceil(kwp * 1000.0 / watts - 1e-9)
+
+
+def _wall_aligned_azimuth(polygon: BaseGeometry | None, base_azimuth: float) -> float | None:
+    """The facing, within 45 degrees of `base_azimuth`, whose rows run
+    parallel to the roof's walls (the sides of its minimum rotated
+    rectangle). None when there is no shape to align to, or when the
+    requested facing is already aligned."""
+    if polygon is None or polygon.is_empty:
+        return None
+    rectangle = polygon.minimum_rotated_rectangle
+    if rectangle.geom_type != "Polygon":
+        return None
+    (x0, y0), (x1, y1) = list(rectangle.exterior.coords)[:2]
+    wall_deg = math.degrees(math.atan2(y1 - y0, x1 - x0))
+    # Packing turns the polygon by (azimuth - 180) before laying axis-aligned
+    # rows, so rows follow the walls when that turn cancels the wall angle
+    # (mod 90). Pick the smallest such change from the base facing.
+    change = (-wall_deg - (base_azimuth - 180.0)) % 90.0
+    if change > 45.0:
+        change -= 90.0
+    if abs(change) < 0.5:
+        return None
+    return (base_azimuth + change) % 360.0
+
+
+class _FitGrid:
+    """Which axis-aligned rectangles lie wholly inside `working` (see above)."""
+
+    def __init__(self, working: BaseGeometry):
+        import numpy as np
+        import shapely
+
+        self.np = np
+        self.min_x, self.min_y, max_x, max_y = working.bounds
+        span = max(max_x - self.min_x, max_y - self.min_y)
+        self.cell = max(_BLOCK_CELL_M, span / _BLOCK_MAX_CELLS_PER_SIDE)
+        self.nx = max(math.ceil((max_x - self.min_x) / self.cell), 1)
+        self.ny = max(math.ceil((max_y - self.min_y) / self.cell), 1)
+        xs = self.min_x + (np.arange(self.nx) + 0.5) * self.cell
+        ys = self.min_y + (np.arange(self.ny) + 0.5) * self.cell
+        grid_x, grid_y = np.meshgrid(xs, ys)
+        inside = shapely.contains_xy(working, grid_x, grid_y).astype(np.int32)
+        self.table = np.zeros((self.ny + 1, self.nx + 1), dtype=np.int64)
+        self.table[1:, 1:] = inside.cumsum(axis=0).cumsum(axis=1)
+
+    def cells(self, length_m: float) -> int:
+        return math.ceil(length_m / self.cell - 1e-9)
+
+    def fits(self, width_m: float, height_m: float):
+        """Boolean array [iy, ix]: a width x height rectangle with its lower-left
+        corner at cell (iy, ix) covers only inside cells. None if it can never fit."""
+        nw, nh = self.cells(width_m), self.cells(height_m)
+        if nw > self.nx or nh > self.ny:
+            return None
+        t = self.table
+        total = t[nh:, nw:] - t[:-nh, nw:] - t[nh:, :-nw] + t[:-nh, :-nw]
+        return total == nh * nw
+
+
+def _row_offsets(rows: int, row_pitch: float, path_width: float, rows_between_paths: int) -> list[float]:
+    """Start of each row along +y, a walkway after every `rows_between_paths` rows
+    (the same spacing pack_panels() uses)."""
+    offsets = [0.0]
+    for index in range(1, rows):
+        extra = path_width if rows_between_paths > 0 and index % rows_between_paths == 0 else 0.0
+        offsets.append(offsets[-1] + row_pitch + extra)
+    return offsets
+
+
+def _block_boxes(x0, y0, rows, cols, last, across, col_pitch, row_height, offsets):
+    """The panels of a block whose lower-left corner is (x0, y0): `rows` rows of
+    `cols`, the last row holding `last`, columns lined up from the left."""
+    return [
+        (box(x0 + j * col_pitch, y0 + offsets[i], x0 + j * col_pitch + across, y0 + offsets[i] + row_height), i)
+        for i in range(rows)
+        for j in range(cols if i < rows - 1 else last)
+    ]
+
+
+def _place_block(grid, inside, centre, rows, cols, last, across, col_pitch, panel_gap, row_height, offsets):
+    """Where a block of this shape fits, nearest the polygon's centre, checked
+    exactly; None when it fits nowhere."""
+    np = grid.np
+    full_width = cols * across + (cols - 1) * panel_gap
+    last_width = last * across + (last - 1) * panel_gap
+    depth = offsets[-1] + row_height
+    if rows == 1 or last == cols:
+        fit = grid.fits(full_width, depth)
+    else:
+        # The full rows, and the (narrower, left-aligned) last row together
+        # with the strip below it — both anchored at the block's corner.
+        full_part = grid.fits(full_width, offsets[-2] + row_height)
+        with_last = grid.fits(last_width, depth)
+        if full_part is None or with_last is None:
+            return None
+        h = min(full_part.shape[0], with_last.shape[0])
+        w = min(full_part.shape[1], with_last.shape[1])
+        fit = full_part[:h, :w] & with_last[:h, :w]
+    if fit is None or not fit.any():
+        return None
+
+    iy, ix = np.nonzero(fit)
+    x0s = grid.min_x + ix * grid.cell
+    y0s = grid.min_y + iy * grid.cell
+    distance = (x0s + full_width / 2 - centre.x) ** 2 + (y0s + depth / 2 - centre.y) ** 2
+    for index in np.argsort(distance, kind="stable")[:_BLOCK_EXACT_TRIES]:
+        boxes = _block_boxes(
+            float(x0s[index]), float(y0s[index]), rows, cols, last, across, col_pitch, row_height, offsets
+        )
+        if all(inside.contains(candidate) for candidate, _ in boxes):
+            return boxes
+    return None
+
+
+def _pack_block_one(
+    polygon: BaseGeometry,
+    *,
+    latitude_deg: float,
+    target_count: int | None,
+    tilt: float,
+    azimuth: float,
+    length: float,
+    width: float,
+    watts: float,
+    portrait: bool,
+    settings: dict,
+) -> tuple[PackedLayout, int]:
+    """One facing/orientation. Returns the block layout and its row count."""
+    along = length if portrait else width
+    across = width if portrait else length
+    orientation_name = "portrait" if portrait else "landscape"
+    gap = row_gap_m(along, tilt, latitude_deg, float(settings["min_row_gap_m"]))
+    row_height = along * math.cos(math.radians(tilt))
+    row_pitch = row_height + gap
+    panel_gap = float(settings["panel_gap_m"])
+    col_pitch = across + panel_gap
+    path_width = float(settings["maintenance_path_m"])
+    rows_between_paths = int(settings["rows_between_paths"])
+
+    def empty(rejected: int = 0) -> tuple[PackedLayout, int]:
+        return PackedLayout([], watts, tilt, azimuth, gap, rejected_count=rejected, orientation=orientation_name), 0
+
+    if target_count is not None and target_count <= 0:
+        return empty()
+
+    origin = polygon.centroid
+    turn = azimuth - 180.0
+    working = rotate(polygon, turn, origin=origin, use_radians=False)
+    min_x, min_y, max_x, max_y = working.bounds
+    if max_x - min_x < across or max_y - min_y < row_height:
+        return empty(target_count or 0)
+
+    max_cols = int((max_x - min_x - across) // col_pitch) + 1
+    max_rows = 1
+    while _row_offsets(max_rows + 1, row_pitch, path_width, rows_between_paths)[-1] + row_height <= max_y - min_y:
+        max_rows += 1
+
+    grid = _FitGrid(working)
+    inside = prep(working)
+    centre = working.centroid
+    tries = 0
+
+    def attempt(rows: int, n: int):
+        cols = math.ceil(n / rows)
+        last = n - (rows - 1) * cols
+        if last < 1 or cols > max_cols:
+            return None
+        offsets = _row_offsets(rows, row_pitch, path_width, rows_between_paths)
+        return _place_block(grid, inside, centre, rows, cols, last, across, col_pitch, panel_gap, row_height, offsets)
+
+    def search(n_from: int, n_to: int):
+        """Largest n in [n_to, n_from] that fits, fewest rows first."""
+        nonlocal tries
+        for n in range(n_from, n_to - 1, -1):
+            for rows in range(max(1, math.ceil(n / max_cols)), min(n, max_rows) + 1):
+                tries += 1
+                if tries > _BLOCK_MAX_SHAPES:
+                    return None
+                boxes = attempt(rows, n)
+                if boxes:
+                    return boxes, rows
+        return None
+
+    if target_count is not None:
+        found = search(min(target_count, max_rows * max_cols), 1)
+    else:
+        # Biggest block: the best full rectangle per row count first, then
+        # whether one more partial row on top of the best beats it.
+        best_full, best = 0, None
+        for rows in range(1, max_rows + 1):
+            for cols in range(max_cols, 0, -1):
+                if rows * cols <= best_full:
+                    break
+                tries += 1
+                boxes = attempt(rows, rows * cols)
+                if boxes:
+                    best_full, best = rows * cols, (boxes, rows)
+                    break
+        found = search(best_full + max_cols - 1, best_full + 1) or best
+
+    if not found:
+        return empty(target_count or 0)
+    boxes, rows = found
+    panels = [
+        PackedPanel(footprint=rotate(candidate, -turn, origin=origin, use_radians=False), watts=watts, row=row)
+        for candidate, row in boxes
+    ]
+    rejected = max((target_count or 0) - len(panels), 0)
+    return PackedLayout(panels, watts, tilt, azimuth, gap, rejected_count=rejected, orientation=orientation_name), rows
+
+
+def pack_block(
+    usable_polygon_metric: BaseGeometry | None,
+    *,
+    latitude_deg: float,
+    target_count: int | None = None,
+    tilt_deg: float | None = None,
+    azimuth_deg: float | None = None,
+    panel_length_m: float | None = None,
+    panel_width_m: float | None = None,
+    panel_watts: float | None = None,
+    params: dict | None = None,
+    roof_aligned: bool = False,
+) -> PackedLayout:
+    """The system as one organised block of panels (see the section comment).
+
+    `target_count` panels when they fit as one block, otherwise the biggest
+    block that does; `target_count=None` asks for the biggest block the roof
+    holds (its capacity). Portrait and landscape are both tried; with
+    `roof_aligned=True` (panels on racks — never a sloped segment, whose
+    panels must follow its slope) rows lined up with the roof's walls are
+    tried too, within 45 degrees of the requested facing. More panels wins,
+    then fewer rows; the requested facing and portrait win remaining ties.
+    """
+    settings = {**config_pack.get_panel_packing_params(), **(params or {})}
+    length = float(panel_length_m or settings["panel_length_m"])
+    width = float(panel_width_m or settings["panel_width_m"])
+    watts = float(panel_watts or settings["panel_watts"])
+    tilt = float(settings["default_tilt_deg"] if tilt_deg is None else tilt_deg)
+    base_azimuth = float(settings["default_azimuth_deg"] if azimuth_deg is None else azimuth_deg)
+
+    if usable_polygon_metric is None or usable_polygon_metric.is_empty:
+        return PackedLayout([], watts, tilt, base_azimuth, 0.0, rejected_count=target_count or 0)
+
+    azimuths = [base_azimuth]
+    if roof_aligned:
+        wall_azimuth = _wall_aligned_azimuth(usable_polygon_metric, base_azimuth)
+        if wall_azimuth is not None:
+            azimuths.append(wall_azimuth)
+
+    best: tuple[PackedLayout, int] | None = None
+    for azimuth in azimuths:
+        for portrait in (True, False):
+            layout, rows = _pack_block_one(
+                usable_polygon_metric,
+                latitude_deg=latitude_deg,
+                target_count=target_count,
+                tilt=tilt,
+                azimuth=azimuth,
+                length=length,
+                width=width,
+                watts=watts,
+                portrait=portrait,
+                settings=settings,
+            )
+            if best is None or (layout.count, -rows) > (best[0].count, -best[1]):
+                best = (layout, rows)
+
+    layout = best[0]
+    logger.info(
+        "Packed one block of %d panels (%.2f kWp, target %s) at azimuth %.1f, orientation %s",
+        layout.count,
+        layout.kwp,
+        target_count,
+        layout.azimuth_deg,
+        layout.orientation,
+    )
+    return layout
+
+
+def pack_blocks(
+    usable_polygon_metric: BaseGeometry | None,
+    *,
+    latitude_deg: float,
+    target_count: int | None = None,
+    tilt_deg: float | None = None,
+    azimuth_deg: float | None = None,
+    panel_length_m: float | None = None,
+    panel_width_m: float | None = None,
+    panel_watts: float | None = None,
+    params: dict | None = None,
+    roof_aligned: bool = False,
+) -> PackedLayout:
+    """The system as one organised block, or two when one cannot hold it.
+
+    One block (pack_block()) whenever `target_count` fits as one. Otherwise —
+    an obstacle in the middle of the roof splitting the free space, say — the
+    biggest block that fits, then a SECOND organised block with the rest of
+    the panels in the space left over. The second block faces the same way
+    as the first and keeps at least the shade-free row gap from it on every
+    side. `target_count=None` (the roof's capacity) is the biggest block plus
+    the biggest second block. Panel row numbers continue across blocks.
+    """
+    shared = {
+        "latitude_deg": latitude_deg,
+        "tilt_deg": tilt_deg,
+        "panel_length_m": panel_length_m,
+        "panel_width_m": panel_width_m,
+        "panel_watts": panel_watts,
+        "params": params,
+    }
+    first = pack_block(
+        usable_polygon_metric, target_count=target_count, azimuth_deg=azimuth_deg, roof_aligned=roof_aligned, **shared
+    )
+    if not first.count or (target_count is not None and first.count >= target_count):
+        return first
+
+    # The first block's whole rectangle, rows and gaps included, grown by the
+    # shade-free gap: the second block may not stand inside it.
+    taken = (
+        unary_union([panel.footprint for panel in first.panels])
+        .minimum_rotated_rectangle.buffer(first.row_gap_m, join_style="mitre")
+    )
+    remainder = usable_polygon_metric.difference(taken)
+    if remainder.is_empty:
+        return first
+    second = pack_block(
+        remainder,
+        target_count=None if target_count is None else target_count - first.count,
+        azimuth_deg=first.azimuth_deg,
+        roof_aligned=False,
+        **shared,
+    )
+    if not second.count:
+        return first
+
+    next_row = max(panel.row for panel in first.panels) + 1
+    panels = first.panels + [
+        PackedPanel(footprint=panel.footprint, watts=panel.watts, row=panel.row + next_row) for panel in second.panels
+    ]
+    logger.info(
+        "Packed two blocks: %d + %d panels (%.2f kWp, target %s)",
+        first.count,
+        second.count,
+        len(panels) * first.panel_watts / 1000.0,
+        target_count,
+    )
+    return PackedLayout(
+        panels,
+        first.panel_watts,
+        first.tilt_deg,
+        first.azimuth_deg,
+        first.row_gap_m,
+        rejected_count=max((target_count or 0) - len(panels), 0),
+        orientation=first.orientation,
+    )
+
+
 __all__ = [
     "PackedLayout",
     "PackedPanel",
     "assert_not_double_derated",
+    "pack_block",
+    "pack_blocks",
     "pack_panels",
     "pack_panels_best_orientation",
+    "panels_for_kwp",
     "row_gap_m",
     "select_for_target_capacity",
     "solar_noon_altitude_deg",

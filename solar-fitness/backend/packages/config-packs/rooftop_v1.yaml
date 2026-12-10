@@ -279,11 +279,14 @@ panorama_panel_frame_m: 0.045
 # this section places explicitly — applying both would deduct the same
 # allowance twice.
 panel_packing:
-  # Fallbacks only. The Solar API reports panelHeight/WidthMeters and
-  # panelCapacityWatts per building, and those are preferred when present.
-  panel_length_m: 1.879
-  panel_width_m: 1.045
-  panel_watts: 400
+  # The module every layout uses: a 540 Wp, 144-cell mono PERC panel,
+  # 2272 x 1133 mm (Waaree WSMD-540 / Bi-55-540 datasheet), the common
+  # Indian residential size. Used for every roof, including ones the Solar
+  # API covers (its own 400 W / 1.879 x 1.045 m panel is not used).
+  # Panels per system = ceil(kWp / 0.54), e.g. 3 kW -> 6, 5 kW -> 10.
+  panel_length_m: 2.272
+  panel_width_m: 1.133
+  panel_watts: 540
   # portrait = long side runs up the slope. Standard on flat Indian
   # roofs: fewer rails, and row spacing is simpler to keep honest.
   orientation: portrait

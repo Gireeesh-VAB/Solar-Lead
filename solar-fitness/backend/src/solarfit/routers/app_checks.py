@@ -797,8 +797,9 @@ def _annual_consumption_kwh(row) -> float | None:
 def _system_size_out(session: Session, site, row) -> SystemSizeOut:
     roof_max_kw: float | None = None
     if site.boundary:
-        usable_m2 = compute_usable_roof(site).area_m2
-        roof_max_kw = universal.usable_area_ceiling(site, usable_m2).ceiling_kwp
+        # The most kWp whole panels reach on the usable roof (not area x
+        # density), so no size is offered that the panel layout can't place.
+        roof_max_kw = universal.panel_fit_ceiling(compute_usable_roof(site), site.centroid["coordinates"][1]).ceiling_kwp
     assumptions = financial_config_repo.get_current(session).values
     monthly_bill = pricing.monthly_bill_inr(
         row.monthly_bill_low_inr, row.monthly_bill_high_inr, row.lowest_consumption_kwh, row.highest_consumption_kwh

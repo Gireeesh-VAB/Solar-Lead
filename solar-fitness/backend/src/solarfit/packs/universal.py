@@ -14,6 +14,8 @@ solarfit.packs.config_pack (frozen loader, Day 0).
 from solarfit import db
 from solarfit.domain.constraint import Ceiling, Gate
 from solarfit.domain.site import Site
+from solarfit.engine import panel_packing
+from solarfit.engine.area import UsableRoof
 from solarfit.packs import config_pack
 from solarfit.repositories.substations import find_nearest_with_headroom
 
@@ -25,6 +27,37 @@ def usable_area_ceiling(site: Site, usable_area_m2: float) -> Ceiling:
         constraint="usable_area",
         ceiling_kwp=usable_area_m2 * density,
         reason=f"{usable_area_m2:.1f} m2 usable area at {density} kWp/m2",
+        kind="physical",
+        status="ok",
+    )
+
+
+def panel_fit_ceiling(usable_roof: UsableRoof, latitude_deg: float) -> Ceiling:
+    """CON-07 from real panels: the most kWp whole panels reach on the roof.
+
+    The same "usable_area" ceiling ("Space on your roof") as
+    usable_area_ceiling(), but measured as the panels of the configured module
+    that fit the usable polygon in up to two organised blocks
+    (engine/panel_packing.py::pack_blocks(), rows lined up with the roof's
+    walls when that fits more)
+    instead of usable area x density. Area x density assumes wall-to-wall
+    coverage, so on a roof cut up by an obstacle, or set at an angle, it
+    offers sizes no panel layout can reach — the size shown and the panels
+    drawn then disagree. A roof with no usable polygon left (AREA-06) holds
+    0 kWp.
+    """
+    polygon = usable_roof.polygon_metric
+    layout = (
+        panel_packing.pack_blocks(polygon, latitude_deg=latitude_deg, roof_aligned=True)
+        if polygon is not None and not polygon.is_empty
+        else None
+    )
+    count = layout.count if layout else 0
+    watts = layout.panel_watts if layout else float(config_pack.get_panel_packing_params()["panel_watts"])
+    return Ceiling(
+        constraint="usable_area",
+        ceiling_kwp=count * watts / 1000.0,
+        reason=f"{count} panels of {watts:.0f} W fit on the usable roof",
         kind="physical",
         status="ok",
     )

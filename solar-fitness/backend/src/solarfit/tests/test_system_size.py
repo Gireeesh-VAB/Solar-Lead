@@ -52,7 +52,7 @@ def test_bill_alone_sets_the_recommendation():
     advice = system_size.advise(site_type=RES, annual_consumption_kwh=_units_for(3), budget_inr=None, roof_max_kw=50)
     assert advice.recommended_kw == 3
     assert advice.limited_by == "bill"
-    assert [o.kw for o in advice.options] == [2, 3, 4, 5, 6, 7]
+    assert [o.kw for o in advice.options] == [2, 3, 4, 5, 6, 7, 8]  # one below, five above
     assert [o.kw for o in advice.options if o.recommended] == [3]
     assert next(o for o in advice.options if o.kw == 3).bill_coverage_pct == 100
     assert all(o.within_budget is None for o in advice.options)

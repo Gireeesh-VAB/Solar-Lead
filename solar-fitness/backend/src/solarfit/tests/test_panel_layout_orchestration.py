@@ -295,7 +295,9 @@ def test_fallback_single_plane_uses_config_pack_default_tilt_and_azimuth(
 def test_fallback_single_plane_respects_recommended_capacity_cap(make_site, make_capacity, monkeypatch):
     site = make_site(boundary=_square_4326(20.0))
     usable_roof = compute_usable_roof(site)
-    small_capacity = make_capacity(recommended_kwp=0.4)  # a single panel's worth
+    # A single panel's worth of the configured module (rooftop_v1.yaml panel_packing).
+    one_panel_kwp = float(router_module.config_pack.get_panel_packing_params()["panel_watts"]) / 1000.0
+    small_capacity = make_capacity(recommended_kwp=one_panel_kwp)
 
     monkeypatch.setattr(
         router_module, "fetch_building_insights", lambda lat, lng: _insights(segments=[])
@@ -305,8 +307,8 @@ def test_fallback_single_plane_respects_recommended_capacity_cap(make_site, make
         usable_roof, small_capacity, _ORIGIN_LAT, _ORIGIN_LON
     )
 
-    assert layout["panelCount"] >= 1
-    assert layout["totalKwp"] <= 0.5
+    assert layout["panelCount"] == 1
+    assert layout["totalKwp"] == pytest.approx(one_panel_kwp)
 
 
 def test_fallback_single_plane_returns_no_layout_when_usable_roof_too_small_to_fit_a_panel(
@@ -399,16 +401,16 @@ def test_a_segment_with_no_boundingbox_is_skipped_not_crashed_on(make_site, make
     assert segments["segments"][0]["segmentIndex"] == 0
 
 
-def test_two_segments_are_both_packed_each_with_its_own_orientation(make_site, make_capacity, monkeypatch):
-    """The Phase 3 fix itself: a roof with two planes gets panels on BOTH,
-    each carrying its own azimuth/tilt/segmentIndex — never one shared
-    orientation forced across a multi-plane roof."""
+def test_one_block_goes_on_one_segment_with_that_segments_own_orientation(make_site, make_capacity, monkeypatch):
+    """The system is ONE organised block: on a two-plane roof it lies on one
+    plane, carrying THAT plane's azimuth/tilt/segmentIndex — never a single
+    orientation forced across planes. Both planes are still described."""
     site = make_site(boundary=_square_4326(40.0))
     usable_roof = compute_usable_roof(site)
     assert usable_roof.polygon_metric is not None
 
     # Two disjoint halves of the 40x40 roof, each its own sloped plane,
-    # distinct azimuths. A large target so both segments actually get filled.
+    # distinct azimuths. A large target, more than either plane holds.
     segments = [
         _segment(azimuth=90.0, pitch=20.0, bbox_side_m=20.0, offset_x=0.0, offset_y=0.0),
         _segment(azimuth=270.0, pitch=25.0, bbox_side_m=20.0, offset_x=20.0, offset_y=20.0),
@@ -425,10 +427,11 @@ def test_two_segments_are_both_packed_each_with_its_own_orientation(make_site, m
     assert layout is not None
     assert layout["status"] == "ok"
     seen_segment_indices = {panel["segmentIndex"] for panel in layout["panels"]}
-    assert seen_segment_indices == {0, 1}
-    azimuths_by_segment = {panel["segmentIndex"]: panel["azimuthDeg"] for panel in layout["panels"]}
-    assert azimuths_by_segment[0] == 90.0
-    assert azimuths_by_segment[1] == 270.0
+    assert len(seen_segment_indices) == 1
+    (segment_index,) = seen_segment_indices
+    assert segment_index in (0, 1)
+    expected_azimuth = {0: 90.0, 1: 270.0}[segment_index]
+    assert {panel["azimuthDeg"] for panel in layout["panels"]} == {expected_azimuth}
     assert roof_segments is not None
     assert len(roof_segments["segments"]) == 2
     assert roof_segments["segments"][0]["azimuthDeg"] == 90.0
@@ -514,9 +517,11 @@ def test_neighbouring_flat_segments_share_one_set_of_rows(make_site, make_capaci
     assert split_layout["panelCount"] <= whole_layout["panelCount"]
 
 
-def test_flat_and_sloped_parts_of_one_roof_are_each_laid_their_own_way(
+def test_the_block_on_a_flat_and_sloped_roof_is_laid_the_way_its_part_needs(
     make_site, make_capacity, monkeypatch
 ):
+    """One block, on one part: on the flat part it stands on racks facing the
+    sun; on the sloped part it lies on the slope with that plane's facing."""
     segments = [
         _segment(azimuth=100.0, pitch=4.0, bbox_side_m=20.0),
         _segment(azimuth=270.0, pitch=25.0, bbox_side_m=20.0, offset_x=20.0, offset_y=20.0),
@@ -526,7 +531,8 @@ def test_flat_and_sloped_parts_of_one_roof_are_each_laid_their_own_way(
     )
 
     ways = {(p["segmentIndex"], p["azimuthDeg"], p["tiltDeg"]) for p in layout["panels"]}
-    assert ways == {(None, 180.0, 15.0), (1, 270.0, 25.0)}
+    assert len(ways) == 1
+    assert ways <= {(None, 180.0, 15.0), (1, 270.0, 25.0)}
     footprints = _footprints(layout, usable_roof)
     for i, first in enumerate(footprints):
         for second in footprints[i + 1 :]:

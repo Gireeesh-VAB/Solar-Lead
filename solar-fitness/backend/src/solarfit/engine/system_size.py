@@ -27,9 +27,10 @@ from solarfit.engine import pricing
 from solarfit.packs import config_pack
 
 TYPICAL_HOME_KW = 3
-# Options offered: one size below the recommendation, and four above.
+# Options offered: one size below the recommendation, and up to five above
+# (never more than fits on the roof).
 OPTIONS_BELOW = 1
-OPTIONS_ABOVE = 4
+OPTIONS_ABOVE = 5
 
 
 @dataclass(frozen=True)

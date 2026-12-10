@@ -476,6 +476,19 @@ def _metric_polygon_to_wgs84_ring(geom: BaseGeometry, epsg: int) -> list[list[fl
     return [list(point) for point in shapely_transform(to_wgs84, geom).exterior.coords]
 
 
+def _placed_kwp(panel_layout: dict | None) -> float | None:
+    """kWp the panel layout actually placed: its total for a layout, 0 when
+    no panel fits ("no_layout"), None when there is no layout to judge by
+    (Building Insights unavailable) — the size is then left as resolved."""
+    if not panel_layout:
+        return None
+    if panel_layout.get("status") == "ok":
+        return float(panel_layout.get("totalKwp") or 0.0)
+    if panel_layout.get("status") == "no_layout":
+        return 0.0
+    return None
+
+
 def _pack_fallback_single_plane(
     usable_roof: UsableRoof,
     capacity: CapacityResult,
@@ -486,16 +499,21 @@ def _pack_fallback_single_plane(
     has no per-segment data to pack against (manually-drawn/imported
     boundaries, or any site Google's own imagery doesn't cover).
 
-    Reuses pack_panels_best_orientation() unchanged — tilt_deg/azimuth_deg
-    are left None so its own config-pack-default fallback applies, exactly
-    the same defaulting pack_panels() already does for a real segment
-    missing that data. `roof_segments` has no equivalent here (there is no
-    per-plane Building Insights data to report), which the caller handles.
+    The system is laid as one organised block, or two when one cannot hold
+    it (panel_packing.pack_blocks()): equal rows, columns lined up, as few
+    rows as fit. tilt_deg/azimuth_deg
+    are left None so the config-pack defaults apply, exactly the same
+    defaulting pack_panels() already does for a real segment missing that
+    data. `roof_segments` has no equivalent here (there is no per-plane
+    Building Insights data to report), which the caller handles.
     """
-    layout = panel_packing.pack_panels_best_orientation(
-        usable_roof.polygon_metric, latitude_deg=lat
+    # Panels on racks: their facing is a choice, so rows may follow the walls.
+    selected = panel_packing.pack_blocks(
+        usable_roof.polygon_metric,
+        latitude_deg=lat,
+        target_count=panel_packing.panels_for_kwp(capacity.recommended_kwp),
+        roof_aligned=True,
     )
-    selected = panel_packing.select_for_target_capacity(layout, capacity.recommended_kwp)
     rings = panel_packing.to_wgs84_rings(selected, usable_roof.epsg)
     if not rings:
         return {"status": "no_layout", "reason": "No panels fit the usable roof area", "panels": []}
@@ -544,12 +562,12 @@ def _pack_panel_layout(
     independently against ITS OWN tilt/azimuth and its own share of the
     usable polygon (see _segment_polygon_metric()), because panels lie
     flush on it. Flat planes are packed together as one area of panels on
-    racks facing the sun (see _roof_planes()). Areas are filled
-    best-first (see _segment_quality_score()) until the target capacity
-    is reached, so a shaded or badly-oriented plane is never preferred
-    over a better one just because it happened to be packed first. Each
-    plane also tries both portrait and landscape (pack_panels_best_
-    orientation()) and keeps whichever fits more panels.
+    racks facing the sun (see _roof_planes()). The system is laid as ONE
+    organised block (panel_packing.pack_block()): planes are tried
+    best-first (see _segment_quality_score()), the first plane that holds
+    the whole block wins, otherwise the plane holding the biggest block —
+    so a shaded or badly-oriented plane is never preferred over a better
+    one. Each block tries both portrait and landscape.
 
     When Building Insights has no roof planes at all, the whole usable
     polygon is packed as a single plane instead of giving up (see
@@ -596,16 +614,12 @@ def _pack_panel_layout(
     if not segments:
         return _pack_fallback_single_plane(usable_roof, capacity, lat, exclusions_metric), None, warning
 
-    # Google's own module dimensions/wattage are preferred when given —
-    # same "real data over configured defaults" rule panel_layout.py and
-    # panel_packing.py's own docstring already establish.
+    # Every layout uses the configured module (rooftop_v1.yaml panel_packing:
+    # 540 Wp, 2272 x 1133 mm). Google's own panel (panelHeightMeters /
+    # panelWidthMeters / panelCapacityWatts, a 400 W 1.879 x 1.045 m module)
+    # is deliberately NOT used, so the panel count is the same whether or
+    # not the Solar API covers the roof.
     panel_kwargs: dict = {}
-    if potential.get("panelHeightMeters"):
-        panel_kwargs["panel_length_m"] = float(potential["panelHeightMeters"])
-    if potential.get("panelWidthMeters"):
-        panel_kwargs["panel_width_m"] = float(potential["panelWidthMeters"])
-    if potential.get("panelCapacityWatts"):
-        panel_kwargs["panel_watts"] = float(potential["panelCapacityWatts"])
 
     # Each segment's own polygon (boundingBox intersected with the
     # resolved usable roof — see _segment_polygon_metric()'s docstring),
@@ -653,24 +667,15 @@ def _pack_panel_layout(
 
     planes = _roof_planes(segments, segment_polygons_metric, usable_roof)
 
-    target_watts_remaining = capacity.recommended_kwp * 1000.0
-    combined_panels: list[dict] = []
-    total_kwp = 0.0
-    panel_watts_used: float | None = None
-    best_segment_orientation: str | None = None
-    best_segment_count = -1
-    primary_tilt_deg: float | None = None
-    primary_azimuth_deg: float | None = None
-    primary_plane_overlap_m2: float | None = None
-    total_panel_count = 0
-    total_rejected_count = 0
-    total_panels_outside_roof = 0
-    total_panels_intersecting_obstacles = 0
+    # The system is one organised block, or two when one cannot hold it
+    # (panel_packing.pack_blocks()), on one plane: planes are tried
+    # best-first, the first that holds the whole system wins, otherwise the
+    # plane holding the most panels.
+    target_count = panel_packing.panels_for_kwp(capacity.recommended_kwp)
+    best_block: tuple[panel_packing.PackedLayout, _RoofPlane, BaseGeometry] | None = None
     claimed_roof_metric: BaseGeometry | None = None
 
     for plane in planes:
-        if target_watts_remaining <= 0:
-            break
         segment_polygon = plane.polygon
 
         # Google gives each plane only an axis-aligned bounding box, and
@@ -692,17 +697,17 @@ def _pack_panel_layout(
             continue
 
         try:
-            full_layout = panel_packing.pack_panels_best_orientation(
+            block = panel_packing.pack_blocks(
                 segment_polygon,
                 latitude_deg=lat,
+                target_count=target_count,
                 tilt_deg=plane.tilt_deg,
                 azimuth_deg=plane.azimuth_deg,
+                # Flat planes stand on racks and may follow the walls; a sloped
+                # segment's panels lie on it and must keep its own facing.
+                roof_aligned=plane.segment_index is None,
                 **panel_kwargs,
             )
-            selected = panel_packing.select_for_target_capacity(
-                full_layout, target_watts_remaining / 1000.0
-            )
-            rings = panel_packing.to_wgs84_rings(selected, usable_roof.epsg)
         except Exception:
             logger.warning(
                 "Panel packing failed for segment %s at (%s, %s)",
@@ -713,68 +718,55 @@ def _pack_panel_layout(
             )
             continue
 
-        if not rings:
-            continue
+        if block.count and (best_block is None or block.count > best_block[0].count):
+            best_block = (block, plane, segment_polygon)
+        if block.count >= target_count:
+            break
 
-        validation = panel_validation.validate_layout(selected, segment_polygon, exclusions_metric)
-        total_panel_count += validation.panel_count
-        total_rejected_count += validation.rejected_count
-        total_panels_outside_roof += validation.panels_outside_roof
-        total_panels_intersecting_obstacles += validation.panels_intersecting_obstacles
-
-        if selected.count > best_segment_count:
-            best_segment_count = selected.count
-            best_segment_orientation = selected.orientation
-            primary_tilt_deg = selected.tilt_deg
-            primary_azimuth_deg = selected.azimuth_deg
-            # How much of THIS winning plane actually overlaps the
-            # customer's crop — used below to caveat the generation
-            # estimate when the plane whose pitch/azimuth we're using
-            # only partially represents the selected roof, rather than
-            # silently presenting it as if it described the whole thing.
-            primary_plane_overlap_m2 = segment_polygon.area
-
-        panel_watts_used = selected.panel_watts
-        combined_panels.extend(
-            {
-                "corners": [list(point) for point in ring],
-                "segmentIndex": plane.segment_index,
-                "azimuthDeg": selected.azimuth_deg,
-                "tiltDeg": selected.tilt_deg,
-            }
-            for ring in rings
-        )
-        total_kwp += selected.kwp
-        target_watts_remaining -= selected.kwp * 1000.0
-
-    # Tilt/azimuth of the plane that actually took the most panels — used
-    # by engine/generation.py's PVGIS cross-check instead of a bare
-    # latitude/south-facing guess, when a real plane was packed.
-    roof_segments["primaryTiltDeg"] = primary_tilt_deg
-    roof_segments["primaryAzimuthDeg"] = primary_azimuth_deg
-    roof_segments["primaryPlaneOverlapM2"] = primary_plane_overlap_m2
-
-    if not combined_panels:
+    if best_block is None:
+        roof_segments["primaryTiltDeg"] = None
+        roof_segments["primaryAzimuthDeg"] = None
+        roof_segments["primaryPlaneOverlapM2"] = None
         return (
             {"status": "no_layout", "reason": "No panels fit the usable roof area", "panels": []},
             roof_segments,
             warning,
         )
 
-    orientation = (best_segment_orientation or "portrait").upper()
+    selected, plane, segment_polygon = best_block
+    rings = panel_packing.to_wgs84_rings(selected, usable_roof.epsg)
+    validation = panel_validation.validate_layout(selected, segment_polygon, exclusions_metric)
+
+    # Tilt/azimuth of the plane holding the block — used by
+    # engine/generation.py's PVGIS cross-check instead of a bare
+    # latitude/south-facing guess. The overlap is how much of THAT plane
+    # overlaps the customer's crop, to caveat the generation estimate when the
+    # plane only partially represents the selected roof.
+    roof_segments["primaryTiltDeg"] = selected.tilt_deg
+    roof_segments["primaryAzimuthDeg"] = selected.azimuth_deg
+    roof_segments["primaryPlaneOverlapM2"] = segment_polygon.area
+
     return (
         {
             "status": "ok",
-            "orientation": orientation,
-            "panelWatts": panel_watts_used,
-            "panelCount": len(combined_panels),
-            "totalKwp": round(total_kwp, 2),
-            "panels": combined_panels,
+            "orientation": selected.orientation.upper(),
+            "panelWatts": selected.panel_watts,
+            "panelCount": selected.count,
+            "totalKwp": round(selected.kwp, 2),
+            "panels": [
+                {
+                    "corners": [list(point) for point in ring],
+                    "segmentIndex": plane.segment_index,
+                    "azimuthDeg": selected.azimuth_deg,
+                    "tiltDeg": selected.tilt_deg,
+                }
+                for ring in rings
+            ],
             "validation": {
-                "panelCount": total_panel_count,
-                "rejectedCount": total_rejected_count,
-                "panelsOutsideRoof": total_panels_outside_roof,
-                "panelsIntersectingObstacles": total_panels_intersecting_obstacles,
+                "panelCount": validation.panel_count,
+                "rejectedCount": validation.rejected_count,
+                "panelsOutsideRoof": validation.panels_outside_roof,
+                "panelsIntersectingObstacles": validation.panels_intersecting_obstacles,
             },
         },
         roof_segments,
@@ -914,12 +906,39 @@ def orchestrate_assessment(
     ceilings, gates = _collect_ceilings_and_gates(
         site, usable_area_m2, consumption.annual_kwh if consumption else None, chosen_system_kw
     )
+    # "Space on your roof" measured with real panels, not usable area x
+    # density (universal.panel_fit_ceiling): no size is recommended that
+    # whole panels cannot reach on this roof.
+    fit_ceiling = universal.panel_fit_ceiling(usable_roof, lat)
+    ceilings = [fit_ceiling if c.constraint == "usable_area" else c for c in ceilings]
     capacity = resolver.resolve_capacity(ceilings)
 
     _stage("placing_panels")
     panel_layout, roof_segments, boundary_warning = _pack_panel_layout(
         usable_roof, capacity, lat, lng, site=usable_site
     )
+    # The layout above packs Google's roof segments when it has them, which
+    # can fit fewer panels than the whole-roof figure. If it placed less than
+    # the recommended size, the size comes down to what was placed, so the kW
+    # shown, the panels drawn, and the savings below all agree.
+    placed_kwp = _placed_kwp(panel_layout)
+    if (
+        placed_kwp is not None
+        and capacity.recommended_kwp is not None
+        and placed_kwp < capacity.recommended_kwp - 1e-6
+    ):
+        ceilings = [
+            c.model_copy(
+                update={
+                    "ceiling_kwp": placed_kwp,
+                    "reason": f"{panel_layout.get('panelCount', 0)} panels fit in the panel layout",
+                }
+            )
+            if c.constraint == "usable_area"
+            else c
+            for c in ceilings
+        ]
+        capacity = resolver.resolve_capacity(ceilings)
 
     _stage("scoring_feasibility")
     # How much of the plane behind primaryTiltDeg/primaryAzimuthDeg above

@@ -21,8 +21,11 @@ from solarfit.engine.panel_packing import (
     PackedLayout,
     PackedPanel,
     assert_not_double_derated,
+    pack_block,
+    pack_blocks,
     pack_panels,
     pack_panels_best_orientation,
+    panels_for_kwp,
     row_gap_m,
     select_for_target_capacity,
     solar_noon_altitude_deg,
@@ -33,7 +36,9 @@ from solarfit.packs import config_pack
 
 PANEL_L_DEFAULT = float(config_pack.get_panel_packing_params()["panel_length_m"])
 HYDERABAD_LAT = 17.385
-PANEL_L, PANEL_W = 1.879, 1.045
+# The configured module (rooftop_v1.yaml panel_packing), so these follow the config.
+PANEL_L = PANEL_L_DEFAULT
+PANEL_W = float(config_pack.get_panel_packing_params()["panel_width_m"])
 
 
 def _square(side: float) -> Polygon:
@@ -446,3 +451,165 @@ def test_validate_layout_flags_intersection_with_exclusions():
 
     assert validation.panels_intersecting_obstacles >= 1
     assert not validation.ok
+
+
+# ---------------------------------------------------------------------------
+# One neat block (pack_block)
+# ---------------------------------------------------------------------------
+
+
+def _panels_per_row(layout: PackedLayout) -> list[int]:
+    rows: dict[int, int] = {}
+    for panel in layout.panels:
+        rows[panel.row] = rows.get(panel.row, 0) + 1
+    return [rows[row] for row in sorted(rows)]
+
+
+def test_panels_for_kwp_rounds_up_to_whole_panels():
+    watts = float(config_pack.get_panel_packing_params()["panel_watts"])
+    assert panels_for_kwp(3.0, watts) == math.ceil(3000 / watts)
+    assert panels_for_kwp(watts * 6 / 1000, watts) == 6  # an exact multiple is not rounded up again
+    assert panels_for_kwp(0.0) == 0
+    assert panels_for_kwp(None) == 0
+
+
+def test_block_is_one_row_when_the_whole_system_fits_in_one_line():
+    layout = pack_block(box(0.0, 0.0, 12.0, 6.0), latitude_deg=HYDERABAD_LAT, target_count=6)
+
+    assert layout.count == 6
+    assert _panels_per_row(layout) == [6]
+
+
+def test_block_splits_into_equal_rows_when_one_line_is_too_long():
+    # Room for 5 panels across, so 8 panels become 2 rows of 4 — not 5 + 3.
+    width = 5 * PANEL_W + 4 * 0.02 + 0.05
+    layout = pack_block(box(0.0, 0.0, width, 12.0), latitude_deg=HYDERABAD_LAT, target_count=8)
+
+    assert layout.count == 8
+    assert _panels_per_row(layout) == [4, 4]
+
+
+def test_only_the_last_row_may_be_shorter():
+    width = 5 * PANEL_W + 4 * 0.02 + 0.05
+    layout = pack_block(box(0.0, 0.0, width, 12.0), latitude_deg=HYDERABAD_LAT, target_count=7)
+
+    assert layout.count == 7
+    per_row = _panels_per_row(layout)
+    assert all(count == per_row[0] for count in per_row[:-1])
+    assert per_row[-1] <= per_row[0]
+
+
+def test_rows_are_the_smallest_shade_free_gap_apart():
+    width = 5 * PANEL_W + 4 * 0.02 + 0.05
+    layout = pack_block(box(0.0, 0.0, width, 12.0), latitude_deg=HYDERABAD_LAT, target_count=8)
+
+    starts = sorted({round(panel.footprint.bounds[1], 3) for panel in layout.panels})
+    assert len(starts) == 2
+    row_depth = PANEL_L * math.cos(math.radians(15.0))
+    gap = row_gap_m(PANEL_L, 15.0, HYDERABAD_LAT, float(config_pack.get_panel_packing_params()["min_row_gap_m"]))
+    assert starts[1] - starts[0] == pytest.approx(row_depth + gap, abs=0.01)
+
+
+def test_block_columns_line_up_from_row_to_row():
+    width = 5 * PANEL_W + 4 * 0.02 + 0.05
+    layout = pack_block(box(0.0, 0.0, width, 12.0), latitude_deg=HYDERABAD_LAT, target_count=8)
+
+    columns_by_row: dict[int, list[float]] = {}
+    for panel in layout.panels:
+        columns_by_row.setdefault(panel.row, []).append(round(panel.footprint.bounds[0], 3))
+    first, second = (sorted(xs) for xs in columns_by_row.values())
+    assert first == second
+
+
+def test_block_shrinks_to_the_biggest_block_that_fits():
+    # Room for at most 2 rows of 2: asking for 10 gives one neat block of 4.
+    width = 2 * PANEL_W + 0.02 + 0.05
+    depth = 2 * PANEL_L * math.cos(math.radians(15.0)) + 1.0
+    layout = pack_block(box(0.0, 0.0, width, depth), latitude_deg=HYDERABAD_LAT, target_count=10)
+
+    assert layout.count == 4
+    assert _panels_per_row(layout) == [2, 2]
+    assert layout.rejected_count == 6
+
+
+def test_block_capacity_is_the_biggest_block():
+    width = 5 * PANEL_W + 4 * 0.02 + 0.05
+    biggest = pack_block(box(0.0, 0.0, width, 12.0), latitude_deg=HYDERABAD_LAT)
+
+    assert biggest.count > 0
+    per_row = _panels_per_row(biggest)
+    assert all(count == per_row[0] for count in per_row[:-1])
+
+
+def test_block_panels_lie_inside_the_roof_and_avoid_an_obstacle():
+    roof = box(0.0, 0.0, 12.0, 10.0).difference(box(5.0, 3.0, 7.0, 6.0))
+    layout = pack_block(roof, latitude_deg=HYDERABAD_LAT, target_count=6)
+
+    assert layout.count > 0
+    validation = validate_layout(layout, roof)
+    assert validation.ok
+    footprints = [panel.footprint for panel in layout.panels]
+    for i, first in enumerate(footprints):
+        for second in footprints[i + 1 :]:
+            assert first.intersection(second).area < 1e-6
+
+
+def test_block_on_nothing_is_empty():
+    assert pack_block(None, latitude_deg=HYDERABAD_LAT, target_count=4).count == 0
+    assert pack_block(_square(0.5), latitude_deg=HYDERABAD_LAT, target_count=4).count == 0
+
+
+# ---------------------------------------------------------------------------
+# Two blocks (pack_blocks)
+# ---------------------------------------------------------------------------
+
+
+def _split_roof() -> Polygon:
+    """A 14 x 10 m roof with a wide obstacle across its middle: two separate
+    strips of free space, each holding one row of panels."""
+    return box(0.0, 0.0, 14.0, 10.0).difference(box(-1.0, 3.5, 15.0, 6.5))
+
+
+def test_one_block_is_kept_when_the_whole_system_fits_in_one():
+    layout = pack_blocks(box(0.0, 0.0, 12.0, 6.0), latitude_deg=HYDERABAD_LAT, target_count=6)
+
+    assert layout.count == 6
+    assert _panels_per_row(layout) == [6]
+
+
+def test_a_second_block_takes_what_the_first_cannot_hold():
+    roof = _split_roof()
+    one = pack_block(roof, latitude_deg=HYDERABAD_LAT, target_count=20)
+    two = pack_blocks(roof, latitude_deg=HYDERABAD_LAT, target_count=20)
+
+    assert 0 < one.count < two.count <= 20
+    # Both blocks lie inside the roof, clear of the obstacle, and never overlap.
+    assert validate_layout(two, roof).ok
+    footprints = [panel.footprint for panel in two.panels]
+    for i, first in enumerate(footprints):
+        for second in footprints[i + 1 :]:
+            assert first.intersection(second).area < 1e-6
+
+
+def test_the_two_blocks_keep_the_shade_free_gap_apart():
+    roof = _split_roof()
+    first = pack_block(roof, latitude_deg=HYDERABAD_LAT, target_count=20)
+    both = pack_blocks(roof, latitude_deg=HYDERABAD_LAT, target_count=20)
+
+    first_ids = {panel.footprint.wkt for panel in first.panels}
+    block_one = [p.footprint for p in both.panels if p.footprint.wkt in first_ids]
+    block_two = [p.footprint for p in both.panels if p.footprint.wkt not in first_ids]
+    assert block_one and block_two
+    gap = min(a.distance(b) for a in block_one for b in block_two)
+    assert gap >= both.row_gap_m - 1e-6
+
+
+def test_two_blocks_never_exceed_the_target():
+    layout = pack_blocks(_split_roof(), latitude_deg=HYDERABAD_LAT, target_count=7)
+
+    assert layout.count <= 7
+
+
+def test_two_block_capacity_is_at_least_the_biggest_single_block():
+    roof = _split_roof()
+    assert pack_blocks(roof, latitude_deg=HYDERABAD_LAT).count >= pack_block(roof, latitude_deg=HYDERABAD_LAT).count
