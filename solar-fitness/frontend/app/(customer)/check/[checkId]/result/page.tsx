@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { getCheckServer as getCheck, orRedirectToLogin } from "@/lib/api/serverFetch";
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
 import { Button } from "@/components/ui/Primitives";
 import { AnimatedSection } from "./AnimatedSection";
 import { ResultPageContent } from "./ResultPageContent";
@@ -21,7 +22,8 @@ const POSITIVE_VERDICTS = new Set(["SUITABLE", "SUITABLE_SUBJECT_TO_SURVEY", "CO
 
 export default async function ResultPage({ params }: { params: Promise<{ checkId: string }> }) {
   const { checkId } = await params;
-  const check = await orRedirectToLogin(getCheck(checkId));
+  // Customer login on hold (lib/auth/loginHold.ts): an expired session goes to /home, not /login.
+  const check = await orRedirectToLogin(getCheck(checkId), CUSTOMER_LOGIN_ON_HOLD ? "/home" : "/login");
   if (!check) notFound();
 
   const assessment = check.latestAssessment;

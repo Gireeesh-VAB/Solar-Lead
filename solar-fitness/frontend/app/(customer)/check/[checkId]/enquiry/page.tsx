@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { getCheckServer as getCheck, orRedirectToLogin } from "@/lib/api/serverFetch";
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
 import { EnquiryClient } from "./EnquiryClient";
 
 export const metadata: Metadata = {
@@ -15,7 +16,8 @@ export const metadata: Metadata = {
 // save_assessment()'s "not_submitted" default).
 export default async function EnquiryPage({ params }: { params: Promise<{ checkId: string }> }) {
   const { checkId } = await params;
-  const check = await orRedirectToLogin(getCheck(checkId));
+  // Customer login on hold (lib/auth/loginHold.ts): an expired session goes to /home, not /login.
+  const check = await orRedirectToLogin(getCheck(checkId), CUSTOMER_LOGIN_ON_HOLD ? "/home" : "/login");
   if (!check) notFound();
 
   const assessment = check.latestAssessment;

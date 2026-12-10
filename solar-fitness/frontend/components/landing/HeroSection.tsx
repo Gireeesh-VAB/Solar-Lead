@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { MapPin, Satellite, Calculator, Sun, Zap, Check, Sparkles } from "lucide-react";
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
 
 const stages = [
   { title: "Enter your address", description: "Type your address to begin", icon: MapPin },
@@ -21,8 +22,10 @@ export default function HeroSection() {
     // Analysis requires an account (see the (customer)/check/new route's
     // AuthGuard) — there's no mechanism yet to carry the typed address
     // through signup, so this sends the visitor to sign up rather than
-    // silently dropping what they typed on a dead-end page.
-    router.push("/signup");
+    // silently dropping what they typed on a dead-end page. While customer
+    // login is on hold (lib/auth/loginHold.ts) it goes straight to the home
+    // page instead, where AuthGuard signs the visitor in as a guest.
+    router.push(CUSTOMER_LOGIN_ON_HOLD ? "/home" : "/signup");
   }
 
   return (

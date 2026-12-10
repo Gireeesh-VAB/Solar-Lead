@@ -7,6 +7,7 @@
 // its own fetch() call.
 // -----------------------------------------------------------------------------
 
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
 import { clearStoredSession, getStoredToken } from "@/lib/auth/session";
 
 export class ApiError extends Error {
@@ -53,14 +54,20 @@ function handleUnauthorized(path: string): void {
   // The stored token is missing/expired/invalid server-side. Force navigation
   // to /login instead of leaving the caller to render a stale/broken page —
   // AuthGuard only catches this on the *next* mount, not the current one.
-  if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-    // A hard navigation is intentional here, not just the router: this file
-    // has no access to useRouter (it's a plain module, not a component), and
-    // a full reload is what actually drops any stale React Query cache/state
-    // built up under the now-invalid session.
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-    window.location.assign("/login");
-  }
+  if (typeof window === "undefined") return;
+  const { pathname } = window.location;
+  if (pathname.startsWith("/login")) return;
+  // Customer login on hold (lib/auth/loginHold.ts): customer pages go to
+  // /home, where AuthGuard signs the guest straight back in. Vendor, admin
+  // and field-capture pages still go to /login.
+  const staffPage = ["/vendor", "/admin", "/capture"].some((prefix) => pathname.startsWith(prefix));
+  const target = CUSTOMER_LOGIN_ON_HOLD && !staffPage ? "/home" : "/login";
+  if (pathname === target) return;
+  // A hard navigation is intentional here, not just the router: this file
+  // has no access to useRouter (it's a plain module, not a component), and
+  // a full reload is what actually drops any stale React Query cache/state
+  // built up under the now-invalid session.
+  window.location.assign(target);
 }
 
 // FastAPI's 422 shape: detail is an array of {loc, msg, type}, one per

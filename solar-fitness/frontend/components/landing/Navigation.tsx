@@ -4,6 +4,10 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { Menu, X, Sun, Leaf } from "lucide-react";
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
+
+// Customer login on hold (lib/auth/loginHold.ts): "Get started" skips the login page.
+const GET_STARTED_HREF = CUSTOMER_LOGIN_ON_HOLD ? "/home" : "/login";
 
 export default function Navigation() {
   const [isScrolled, setIsScrolled] = useState(false);
@@ -55,7 +59,7 @@ export default function Navigation() {
           </div>
 
           <Link
-            href="/login"
+            href={GET_STARTED_HREF}
             className="hidden items-center gap-1.5 rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-soft lg:inline-flex"
           >
             Get started
@@ -94,7 +98,7 @@ export default function Navigation() {
                 </a>
               ))}
               <Link
-                href="/login"
+                href={GET_STARTED_HREF}
                 onClick={() => setIsMobileMenuOpen(false)}
                 className="mt-2 block w-full rounded-full bg-brand px-6 py-3 text-center text-sm font-semibold text-white hover:bg-brand-soft"
               >

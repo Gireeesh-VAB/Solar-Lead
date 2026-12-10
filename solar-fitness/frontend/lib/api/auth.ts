@@ -89,6 +89,72 @@ export async function signup(input: SignupInput): Promise<StoredSession> {
   return session;
 }
 
+// -----------------------------------------------------------------------------
+// Guest access, used while customer login is on hold (lib/auth/loginHold.ts):
+// a visitor without a session gets a guest customer account created behind
+// the scenes. Its credentials are kept in this browser, so a returning
+// visitor (or one whose token expired) is signed back into the SAME account
+// and keeps their checks.
+// -----------------------------------------------------------------------------
+
+const GUEST_KEY = "solarfit.guest";
+
+interface GuestCredentials {
+  email: string;
+  password: string;
+}
+
+function readGuest(): GuestCredentials | null {
+  try {
+    const raw = window.localStorage.getItem(GUEST_KEY);
+    return raw ? (JSON.parse(raw) as GuestCredentials) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeGuest(guest: GuestCredentials): void {
+  try {
+    window.localStorage.setItem(GUEST_KEY, JSON.stringify(guest));
+  } catch {
+    // Storage unavailable — a new guest account is made on the next visit.
+  }
+}
+
+// crypto.getRandomValues, not randomUUID: randomUUID only exists in secure
+// contexts, and the dev server is also opened over plain http on the LAN IP.
+function randomHex(bytes: number): string {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function createGuestSession(): Promise<StoredSession> {
+  const saved = readGuest();
+  if (saved) {
+    try {
+      return await login(saved.email, saved.password);
+    } catch {
+      // Account gone (e.g. the database was reset) — make a fresh one below.
+    }
+  }
+  const guest = { email: `guest-${randomHex(8)}@guest.goharit.local`, password: randomHex(16) };
+  const session = await signup({ name: "Guest", ...guest });
+  writeGuest(guest);
+  return session;
+}
+
+// Shared so concurrent callers (React StrictMode runs effects twice in dev)
+// end up with one guest account, not two.
+let guestInFlight: Promise<StoredSession> | null = null;
+
+export function ensureGuestSession(): Promise<StoredSession> {
+  guestInFlight ??= createGuestSession().finally(() => {
+    guestInFlight = null;
+  });
+  return guestInFlight;
+}
+
 export function logout(): void {
   clearStoredSession();
 }

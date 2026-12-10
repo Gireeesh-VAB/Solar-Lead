@@ -17,6 +17,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ensureGuestSession } from "@/lib/api/auth";
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
 import { getStoredSession, ROLE_LANDING, type PortalRole } from "@/lib/auth/session";
 
 export function AuthGuard({ role, children }: { role: PortalRole; children: React.ReactNode }) {
@@ -24,17 +26,40 @@ export function AuthGuard({ role, children }: { role: PortalRole; children: Reac
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const session = getStoredSession();
-    if (!session) {
-      router.replace("/login");
-      return;
+    let cancelled = false;
+
+    async function check() {
+      let session = getStoredSession();
+      // Customer login on hold (lib/auth/loginHold.ts): sign the visitor in
+      // as a guest instead of sending them to /login. Vendor and admin
+      // portals still go through /login.
+      if (!session && role === "customer" && CUSTOMER_LOGIN_ON_HOLD) {
+        try {
+          session = await ensureGuestSession();
+          // Server Components on this page rendered before the session cookie
+          // existed — re-render them with it.
+          router.refresh();
+        } catch {
+          session = null;
+        }
+      }
+      if (cancelled) return;
+      if (!session) {
+        router.replace("/login");
+        return;
+      }
+      const allowed = session.role === role || (session.role === "admin" && role === "customer");
+      if (!allowed) {
+        router.replace(ROLE_LANDING[session.role] ?? "/login");
+        return;
+      }
+      setReady(true);
     }
-    const allowed = session.role === role || (session.role === "admin" && role === "customer");
-    if (!allowed) {
-      router.replace(ROLE_LANDING[session.role] ?? "/login");
-      return;
-    }
-    setReady(true);
+
+    void check();
+    return () => {
+      cancelled = true;
+    };
   }, [role, router]);
 
   if (!ready) return null;
