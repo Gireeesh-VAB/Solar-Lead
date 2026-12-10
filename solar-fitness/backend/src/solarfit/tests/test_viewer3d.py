@@ -131,9 +131,97 @@ def test_viewer_context_gives_outline_obstacle_heights_and_panels(client, auth, 
     assert len(body["boundary"]) == 4  # closing point removed
     assert [o["heightM"] for o in body["obstacles"]] == [2.0, 0.8]
     assert len(body["panels"]) == 1
+    assert body["panels"][0]["index"] == 0  # its position in the saved layout
     assert body["panels"][0]["tiltDeg"] == 15 and body["panels"][0]["segmentIndex"] is None
     assert body["panelWatts"] == 400
     assert body["rackFrontLegM"] == config_pack.get_rack_front_leg_m()
+
+
+# ---------------------------------------------------------------------------
+# Moving panels in the 3D view (PATCH /checks/{id}/panels)
+# ---------------------------------------------------------------------------
+
+_M_LAT = 1 / 111_320  # degrees per metre north
+_M_LNG = 1 / (111_320 * 0.9543)  # degrees per metre east at this latitude (cos 17.385 deg)
+
+
+def _panel_corners(east_m: float, north_m: float) -> list[list[float]]:
+    """A 1 m (east) x 2 m (north) panel, south-west corner `east_m`/`north_m`
+    from the roof's south-west corner, as stored: [lng, lat] corners."""
+    west, south = LNG + east_m * _M_LNG, LAT + north_m * _M_LAT
+    east, north = west + 1.0 * _M_LNG, south + 2.0 * _M_LAT
+    return [[west, south], [west, north], [east, north], [east, south]]
+
+
+def _as_points(corners: list[list[float]]) -> list[dict]:
+    return [{"lng": lng, "lat": lat} for lng, lat in corners]
+
+
+def _two_panel_layout() -> dict:
+    # The roof is about 10.6 x 11.1 m; panels at 2 m and 5 m east, 2 m north.
+    return {
+        "status": "ok",
+        "panelWatts": 540,
+        "panels": [
+            {"corners": _panel_corners(2.0, 2.0), "azimuthDeg": 180, "tiltDeg": 15, "segmentIndex": None},
+            {"corners": _panel_corners(5.0, 2.0), "azimuthDeg": 180, "tiltDeg": 15, "segmentIndex": None},
+        ],
+    }
+
+
+def _move(client, check_id, auth, east_m, north_m, *, layout=None):
+    assessment = SimpleNamespace(boundary=ROOF, panel_layout=layout if layout is not None else _two_panel_layout())
+    with (
+        patch("solarfit.routers.app_viewer3d.assessments_repo.get_latest_by_site", return_value=assessment),
+        patch("solarfit.routers.app_viewer3d.sites_repo.applied_obstacles", return_value=[]),
+    ):
+        response = client.patch(
+            f"/app/checks/{check_id}/panels",
+            json={"panels": [{"index": 0, "corners": _as_points(_panel_corners(east_m, north_m))}]},
+            headers=auth,
+        )
+    return response, assessment
+
+
+def test_a_panel_moved_on_the_roof_is_saved(client, auth, check_id):
+    response, assessment = _move(client, check_id, auth, 2.0, 6.0)
+
+    assert response.status_code == 200, response.text
+    saved = assessment.panel_layout["panels"]
+    assert saved[0]["corners"] == _panel_corners(2.0, 6.0)
+    assert saved[1]["corners"] == _panel_corners(5.0, 2.0)  # untouched
+    assert saved[0]["tiltDeg"] == 15  # everything but the position is kept
+    body = response.json()
+    assert body["panels"][0]["corners"][0] == {"lat": pytest.approx(LAT + 6.0 * _M_LAT), "lng": pytest.approx(LNG + 2.0 * _M_LNG)}
+
+
+def test_a_panel_cannot_be_moved_past_the_roof_edge_setback(client, auth, check_id):
+    response, assessment = _move(client, check_id, auth, 0.2, 2.0)  # inside the outline, inside the setback
+
+    assert response.status_code == 422
+    assert "usable roof" in response.json()["detail"]
+    assert assessment.panel_layout["panels"][0]["corners"] == _panel_corners(2.0, 2.0)
+
+
+def test_a_panel_cannot_be_moved_onto_another_panel(client, auth, check_id):
+    response, assessment = _move(client, check_id, auth, 5.3, 2.5)
+
+    assert response.status_code == 422
+    assert "overlap" in response.json()["detail"]
+    assert assessment.panel_layout["panels"][0]["corners"] == _panel_corners(2.0, 2.0)
+
+
+def test_panels_cannot_be_moved_without_a_layout(client, auth, check_id):
+    response, _assessment = _move(client, check_id, auth, 2.0, 6.0, layout={})
+
+    assert response.status_code == 409
+
+
+def test_only_the_owner_can_move_panels(client, check_id, make_auth_header):
+    body = {"panels": [{"index": 0, "corners": _as_points(_panel_corners(2.0, 6.0))}]}
+    url = f"/app/checks/{check_id}/panels"
+    assert client.patch(url, json=body).status_code == 401
+    assert client.patch(url, json=body, headers=make_auth_header(role="customer")).status_code == 404
 
 
 def test_measured_height_is_looked_up_once(client, auth, check_id):

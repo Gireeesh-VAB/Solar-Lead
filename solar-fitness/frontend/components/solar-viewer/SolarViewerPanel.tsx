@@ -5,11 +5,12 @@
 // `fallback`, the older 3D view.
 import dynamic from "next/dynamic";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { getDayTimeline, getRoofHeatmap } from "@/components/shadow-analysis/api";
 import { PARAPET_HEIGHT_M, toViewerHeatmap, toViewerModel, toViewerTimeline } from "./adapter/toViewerModel";
-import { getBuildingHeight, getViewerContext } from "./api";
+import { getBuildingHeight, getViewerContext, movePanels, type ViewerContext } from "./api";
+import { polygonCentroidLatLng, toLatLng, toLocalMeters } from "./vab/geo";
 import { ViewerBoundary } from "./ViewerBoundary";
 
 /** Used when the height cannot be asked for at all. */
@@ -86,6 +87,55 @@ function Viewer({ checkId, fallback }: { checkId: string; fallback: ReactNode })
     [context.data],
   );
 
+  // Dragging a panel in the 3D view: show it in its new spot straight away,
+  // save it, and put it back (with the reason) if the backend refuses — off
+  // the usable roof, onto an obstacle, or over another panel.
+  const queryClient = useQueryClient();
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [savingMove, setSavingMove] = useState(false);
+  const handleMovePanels = useCallback(
+    (panelIds: string[], dx: number, dy: number) => {
+      const key = ["check", checkId, "viewer-context"];
+      const current = queryClient.getQueryData<ViewerContext>(key);
+      if (!current) return;
+      // The same frame the viewer draws in (adapter/toViewerModel.ts): metres
+      // east/north of the average of the roof outline's corners. Viewer panel
+      // ids are "panel-<position in current.panels>".
+      const origin = polygonCentroidLatLng(current.boundary);
+      const moves = panelIds.flatMap((id) => {
+        const panel = current.panels[Number(id.replace("panel-", ""))];
+        if (!panel) return [];
+        const shifted = toLocalMeters(panel.corners.slice(0, 4), origin).map((p) => ({ x: p.x + dx, y: p.y + dy }));
+        return [{ index: panel.index, corners: toLatLng(shifted, origin) }];
+      });
+      if (!moves.length) return;
+
+      const movedCorners = new Map(moves.map((move) => [move.index, move.corners]));
+      queryClient.setQueryData<ViewerContext>(key, {
+        ...current,
+        panels: current.panels.map((p) => {
+          const corners = movedCorners.get(p.index);
+          return corners ? { ...p, corners } : p;
+        }),
+      });
+      setMoveError(null);
+      setSavingMove(true);
+      movePanels(checkId, moves)
+        .then((saved) => {
+          queryClient.setQueryData(key, saved);
+          // The 2D views of the same layout.
+          void queryClient.invalidateQueries({ queryKey: ["check", checkId, "solar-layout"] });
+          void queryClient.invalidateQueries({ queryKey: ["check", checkId, "scene"] });
+        })
+        .catch((err: unknown) => {
+          queryClient.setQueryData(key, current);
+          setMoveError(err instanceof Error ? err.message : "Couldn't move that panel. Please try again.");
+        })
+        .finally(() => setSavingMove(false));
+    },
+    [checkId, queryClient],
+  );
+
   if (context.isLoading || height.isLoading) return <Loading label="Building the 3D model" />;
   if (!model) return <>{fallback}</>;
 
@@ -117,7 +167,22 @@ function Viewer({ checkId, fallback }: { checkId: string; fallback: ReactNode })
         {showHeatmap && (heatmap.isError || (heatmap.data && heatmap.data.status !== "ok")) && (
           <span className="text-xs text-ink-soft">The heat map isn&apos;t available right now.</span>
         )}
+        {model.panels.length > 0 && (
+          <span className="flex items-center gap-1.5 text-xs text-ink-soft">
+            {savingMove && <Loader2 className="animate-spin text-ink-faint" size={13} aria-hidden="true" />}
+            {savingMove ? "Saving the panel's new spot…" : "Drag a panel to move it."}
+          </span>
+        )}
       </div>
+      {moveError && (
+        <p
+          role="alert"
+          className="rounded-[var(--radius-app)] border px-3 py-2 text-xs"
+          style={{ borderColor: "var(--bad)", color: "var(--bad)" }}
+        >
+          {moveError}
+        </p>
+      )}
 
       {/* The viewer's controls are designed for a light background. */}
       <div className="rounded-[var(--radius-app)] border border-line bg-white p-2 text-black">
@@ -129,6 +194,7 @@ function Viewer({ checkId, fallback }: { checkId: string; fallback: ReactNode })
           onHeatmapChange={setShowHeatmap}
           loadShadeTimeline={loadShadeTimeline}
           shadeTimelineKey={shadeTimelineKey}
+          onMovePanels={handleMovePanels}
         />
       </div>
 

@@ -149,6 +149,8 @@ interface Props {
   onMarqueeSelect?: (panelIds: string[], additive: boolean) => void;
   /** Free-hand multi-panel drag (Phase 2B): fires once, on drop, with every dragged panel's id and the uniform (dx,dy) roof-local-meter delta they all moved by — preserves relative positions trivially since every panel gets the same delta. The page applies snap/validation/persistence, same division of responsibility as onMoveObstacle. */
   onMovePanels?: (panelIds: string[], dx: number, dy: number) => void;
+  /** Lets panels be dragged (reported through onMovePanels) even when `readOnly` — for a view where moving panels is the one edit allowed. */
+  panelsMovable?: boolean;
   /** Highlights every panel belonging to this structure (Sprint 3) — the page resolves clicks on a structure's own panels into a structure selection, not an individual one. */
   selectedStructureId?: string | null;
   /** Structures of the design — 'table' ones render their rails, support legs and foundations here (panel → rail → leg → foundation → roof). */
@@ -4018,6 +4020,7 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
     onSelectPanel,
     onMarqueeSelect,
     onMovePanels,
+    panelsMovable = false,
     selectedStructureId,
     structures,
     placementMode,
@@ -6011,7 +6014,7 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
                       })()}
                       selected={selectedPanelIds.includes(p.id) ? 'panel' : selectedStructureId && p.structure_id === selectedStructureId ? 'structure' : false}
                       onSelect={(additive) => onSelectPanel?.(p.id, additive)}
-                      onDragStart={readOnly ? undefined : () => beginPanelDrag(p.id, Number(p.x), Number(p.y))}
+                      onDragStart={readOnly && !panelsMovable ? undefined : () => beginPanelDrag(p.id, Number(p.x), Number(p.y))}
                     />
                   );
                 })}

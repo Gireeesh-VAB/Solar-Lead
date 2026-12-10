@@ -1,7 +1,8 @@
 "use client";
 
-// The copied VAB viewer, view-only. Loaded on demand by SolarViewerPanel
-// (it brings three.js and Material UI with it).
+// The copied VAB viewer, view-only except that panels can be dragged to a new
+// spot (reported through onMovePanels; SolarViewerPanel saves it). Loaded on
+// demand by SolarViewerPanel (it brings three.js and Material UI with it).
 import { useCallback } from "react";
 import RoofDesigner3D, { SatelliteFetcherContext, type SatelliteFetcher } from "./vab/components/RoofDesigner3D";
 import type { IrradianceAnalysis, ShadeTimeline } from "./vab/types";
@@ -18,6 +19,7 @@ export default function VabViewer({
   onHeatmapChange,
   loadShadeTimeline,
   shadeTimelineKey,
+  onMovePanels,
 }: {
   checkId: string;
   model: ViewerModel;
@@ -26,6 +28,8 @@ export default function VabViewer({
   onHeatmapChange: (visible: boolean) => void;
   loadShadeTimeline: (month: number) => Promise<ShadeTimeline | null>;
   shadeTimelineKey: string;
+  /** A panel was dragged: its id and the (dx, dy) metres east/north it moved. */
+  onMovePanels?: (panelIds: string[], dx: number, dy: number) => void;
 }) {
   const fetchSatellite = useCallback<SatelliteFetcher>(
     ({ lat, lng, zoom }) => getSatelliteImage(checkId, { lat, lng, zoom }),
@@ -46,6 +50,8 @@ export default function VabViewer({
         panelAzimuthDeg={model.panelAzimuthDeg}
         selectedPanelIds={NOTHING_SELECTED}
         selectedObstacleIds={NOTHING_SELECTED}
+        panelsMovable={!!onMovePanels}
+        onMovePanels={onMovePanels}
         heightPx={440}
         irradianceAnalysis={heatmap}
         heatMapVisible={showHeatmap}

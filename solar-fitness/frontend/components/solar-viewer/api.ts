@@ -8,6 +8,8 @@ export interface ViewerContext {
   boundary: { lat: number; lng: number }[];
   obstacles: { id: string; type: string | null; heightM: number; polygon: { lat: number; lng: number }[] }[];
   panels: {
+    /** The panel's position in the saved layout — what a move refers to. */
+    index: number;
     corners: { lat: number; lng: number }[];
     azimuthDeg: number | null;
     tiltDeg: number;
@@ -27,6 +29,16 @@ export interface BuildingHeight {
 
 export function getViewerContext(checkId: string): Promise<ViewerContext> {
   return apiFetch(`/app/checks/${checkId}/viewer-context`);
+}
+
+/** Saves panels moved in the 3D view; answers with the updated context. The
+ *  backend refuses (ApiError, 422) a panel off the usable roof, onto an
+ *  obstacle, or overlapping another panel. */
+export function movePanels(
+  checkId: string,
+  panels: { index: number; corners: { lat: number; lng: number }[] }[],
+): Promise<ViewerContext> {
+  return apiFetch(`/app/checks/${checkId}/panels`, { method: "PATCH", body: { panels } });
 }
 
 export function getBuildingHeight(checkId: string): Promise<BuildingHeight> {

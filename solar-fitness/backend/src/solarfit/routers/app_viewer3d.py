@@ -1,7 +1,8 @@
 """Endpoints for the 3D roof viewer (frontend/components/solar-viewer/).
 
-Read-only; the check's owner or an admin. Anything missing comes back as 200
-with a status and a reason, so the page can fall back to the older 3D view.
+Reads are for the check's owner or an admin. Anything missing comes back as
+200 with a status and a reason, so the page can fall back to the older 3D
+view. The one write — moving panels in the 3D view — is the owner's only.
 """
 
 import json
@@ -11,15 +12,23 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import Field
+from pyproj import Transformer
+from shapely.geometry import Polygon
+from shapely.ops import transform as shapely_transform
 from sqlalchemy.orm import Session
 
 from solarfit.auth_users import AuthenticatedUser, current_user
 from solarfit.config import get_settings
 from solarfit.db import get_session
+from solarfit.engine.area import compute_usable_roof
 from solarfit.packs import config_pack
 from solarfit.repositories import assessments as assessments_repo
 from solarfit.repositories import sites as sites_repo
-from solarfit.routers.app_checks import _readable_check_or_404
+from solarfit.routers.app_checks import (
+    _individual_owner_org,
+    _owned_check_or_404,
+    _readable_check_or_404,
+)
 from solarfit.routers.app_sites import _CamelModel
 from solarfit.shadow.scene import distinct_obstacles, outline
 from solarfit.viewer3d import satellite
@@ -46,6 +55,8 @@ class ViewerObstacleOut(_CamelModel):
 
 
 class ViewerPanelOut(_CamelModel):
+    #: The panel's position in the assessment's saved layout — what a move refers to.
+    index: int
     corners: list[PointOut]
     azimuth_deg: float | None = None
     tilt_deg: float = 0.0
@@ -118,12 +129,13 @@ def get_viewer_context(
     layout = assessment.panel_layout or {}
     panels = [
         ViewerPanelOut(
+            index=index,
             corners=_points(panel["corners"][:4]),
             azimuth_deg=panel.get("azimuthDeg"),
             tilt_deg=panel.get("tiltDeg") or 0.0,
             segment_index=panel.get("segmentIndex"),
         )
-        for panel in layout.get("panels") or []
+        for index, panel in enumerate(layout.get("panels") or [])
         if len(panel.get("corners") or []) >= 4
     ]
     return ViewerContextOut(
@@ -134,6 +146,93 @@ def get_viewer_context(
         panel_watts=layout.get("panelWatts"),
         rack_front_leg_m=config_pack.get_rack_front_leg_m(),
     )
+
+
+class PanelMoveIn(_CamelModel):
+    #: ViewerPanelOut.index of the panel being moved.
+    index: int = Field(ge=0)
+    #: Its four corners after the move, in the same order as before.
+    corners: list[PointOut] = Field(min_length=4, max_length=4)
+
+
+class MovePanelsRequest(_CamelModel):
+    panels: list[PanelMoveIn] = Field(min_length=1, max_length=500)
+
+
+#: Slack (metres) on the usable-roof test, so a panel placed exactly on the
+#: setback line by the viewer is not refused for a rounding difference.
+_MOVE_TOLERANCE_M = 0.02
+#: Overlap (m2) between two panels that counts as real.
+_OVERLAP_M2 = 0.01
+
+
+@router.patch("/checks/{check_id}/panels", response_model=ViewerContextOut)
+def move_panels(
+    check_id: str,
+    payload: MovePanelsRequest,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[AuthenticatedUser, Depends(current_user)],
+) -> ViewerContextOut:
+    """Saves panels the customer moved in the 3D view into the latest
+    assessment's panel layout, so every view of the check shows them there.
+
+    Each moved panel must stay on the usable roof — inside the edge setback
+    and clear of every applied obstacle (engine/area.py::compute_usable_roof)
+    — and must not overlap another panel; otherwise nothing is saved and the
+    reason comes back as a 422. Panel count, size and capacity are unchanged:
+    a move only changes where panels stand. Owner only, like every other
+    write to a check."""
+    site, _row = _owned_check_or_404(session, check_id, _individual_owner_org(user))
+    assessment = assessments_repo.get_latest_by_site(session, check_id)
+    layout = (assessment.panel_layout or {}) if assessment is not None else {}
+    stored = list(layout.get("panels") or [])
+    if assessment is None or layout.get("status") != "ok" or not stored:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This check has no panel layout to move panels in yet.")
+
+    # The roof outline the layout was packed on, with the site's obstacles.
+    usable_site = site.model_copy(update={"boundary": assessment.boundary}) if assessment.boundary else site
+    roof = compute_usable_roof(usable_site)
+    if roof.polygon_metric is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "This roof has no usable area left for panels.")
+    to_metric = Transformer.from_crs("EPSG:4326", f"EPSG:{roof.epsg}", always_xy=True).transform
+
+    moved: dict[int, list[list[float]]] = {}
+    for move in payload.panels:
+        if move.index >= len(stored) or len(stored[move.index].get("corners") or []) < 4:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"There is no panel {move.index} to move.")
+        moved[move.index] = [[point.lng, point.lat] for point in move.corners]
+
+    footprints = [
+        shapely_transform(to_metric, Polygon(moved.get(index, panel.get("corners", [])[:4])))
+        if len(panel.get("corners") or []) >= 4
+        else None
+        for index, panel in enumerate(stored)
+    ]
+    allowed = roof.polygon_metric.buffer(_MOVE_TOLERANCE_M)
+    for index in moved:
+        footprint = footprints[index]
+        if not footprint.is_valid or footprint.area <= 0:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A moved panel has an invalid shape.")
+        if not allowed.contains(footprint):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "A panel can't go there: panels must stay on the usable roof, away from its edges and clear of obstacles.",
+            )
+        for other_index, other in enumerate(footprints):
+            if other_index != index and other is not None and footprint.intersection(other).area > _OVERLAP_M2:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY, "A panel can't go there: it would overlap another panel."
+                )
+
+    # A new dict, so the JSON column registers the change.
+    assessment.panel_layout = {
+        **layout,
+        "panels": [
+            {**panel, "corners": moved[index]} if index in moved else panel for index, panel in enumerate(stored)
+        ],
+    }
+    session.flush()
+    return get_viewer_context(check_id, session, user)
 
 
 @router.get("/checks/{check_id}/building-height", response_model=BuildingHeightOut)
