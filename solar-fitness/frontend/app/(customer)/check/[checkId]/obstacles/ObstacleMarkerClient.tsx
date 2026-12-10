@@ -35,7 +35,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { FreehandDrawLayer } from "@/components/map/FreehandDrawLayer";
+import { FreehandPolygonSelector } from "@/components/map/FreehandPolygonSelector";
 import { MapView } from "@/components/map/MapView";
 import { RoofBoundaryEditor } from "@/components/map/RoofBoundaryEditor";
 import { Button } from "@/components/ui/Primitives";
@@ -174,17 +174,19 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
   const [pickingDrawType, setPickingDrawType] = useState(false);
 
   // "Draw an obstacle": the customer outlines something the scan missed,
-  // freehand (press, drag round it, lift). `penOn` = a drag draws; off = the
-  // map pans and zooms again. `drawInitial` is the cleaned-up outline of the
-  // finished stroke, which then gets corner handles; `drawOutline` follows it
-  // as the corners are dragged; `drawKey` rebuilds the editor for each new
-  // stroke; `addCorner` asks the editor for one more corner.
+  // point by point (FreehandPolygonSelector) — a tap on each corner of the
+  // obstacle places a point, the line follows, and "Finish shape" closes it.
+  // `placingPoints` = taps add points; false once finished (points can still
+  // be dragged). `drawOutline` follows every tap and drag; `drawStart` is
+  // what the selector rebuilds from when `drawKey` is bumped (start over,
+  // undo); `addCorner` asks it for one more corner once finished.
   const [drawing, setDrawing] = useState(false);
-  const [penOn, setPenOn] = useState(true);
-  const [drawInitial, setDrawInitial] = useState<LatLng[] | null>(null);
+  const [placingPoints, setPlacingPoints] = useState(true);
+  const [drawStart, setDrawStart] = useState<LatLng[]>([]);
   const [drawOutline, setDrawOutline] = useState<LatLng[] | null>(null);
   const [drawKey, setDrawKey] = useState(0);
   const [addCorner, setAddCorner] = useState(0);
+  const pointCount = drawOutline?.length ?? 0;
 
   // The detection being corrected, and its in-progress outline/type.
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -236,41 +238,50 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
 
   const place = (lat: number, lng: number) => {
     if (scanning || editing) return;
-    // While drawing, a tap must not drop a marker: the outline is drawn freehand (FreehandDrawLayer).
+    // While drawing, a tap places an outline point (FreehandPolygonSelector), not a marker.
     if (drawing) return;
     setError(null);
     mark.mutate({ type: selected, lat, lng }, { onError: fail("Couldn't save that. Please try tapping again.") });
   };
 
+  // Rebuilds the point selector from `points`, still placing points.
+  const restartPoints = (points: LatLng[]) => {
+    setDrawStart(points);
+    setDrawOutline(points);
+    setPlacingPoints(true);
+    setDrawKey((n) => n + 1);
+  };
+
   const startDrawing = () => {
     setError(null);
     setConfirmingId(null);
-    setDrawInitial(null);
-    setDrawOutline(null);
-    setPenOn(true);
+    restartPoints([]);
     setDrawing(true);
   };
 
   const stopDrawing = () => {
     setDrawing(false);
-    setDrawInitial(null);
     setDrawOutline(null);
   };
 
-  // A finished stroke: show its outline with corner handles for fine-tuning.
-  const strokeDone = (outline: LatLng[]) => {
+  // Closes the shape (last point back to the first); points stay draggable.
+  const finishShape = () => {
+    if (pointCount < 3) return;
     setError(null);
-    setDrawKey((n) => n + 1);
-    setDrawInitial(outline);
-    setDrawOutline(outline);
+    setPlacingPoints(false);
+  };
+
+  // Takes back the most recent point.
+  const undoPoint = () => {
+    if (pointCount === 0 || !drawOutline) return;
+    setError(null);
+    restartPoints(drawOutline.slice(0, -1));
   };
 
   // Back to a blank map to draw it again.
   const redraw = () => {
     setError(null);
-    setDrawInitial(null);
-    setDrawOutline(null);
-    setPenOn(true);
+    restartPoints([]);
   };
 
   // "Save obstacle" opens the type pop-up; the customer's pick of what it is saves the outline.
@@ -442,11 +453,11 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
               : editing
                 ? "Drag the corners to fit the obstacle, then save."
                 : drawing
-                  ? drawInitial
-                    ? "Drag the corners to fit the obstacle, then save."
-                    : penOn
-                      ? "Press and drag round the obstacle to draw it, then lift."
-                      : "Move or zoom the map, then switch back to Draw."
+                  ? placingPoints
+                    ? pointCount < 3
+                      ? "Tap each corner of the obstacle to place a point."
+                      : "Keep tapping corners, or press Finish shape."
+                    : "Drag the points to fit the obstacle, then save."
                   : pending.length > 0
                     ? "Dashed areas are waiting for your review."
                     : "Missed something? Pick what it is below, then tap it on the map — or draw its outline."
@@ -461,22 +472,14 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
               simplify={false}
             />
           )}
-          {drawing && !drawInitial && (
-            <FreehandDrawLayer
-              active={penOn}
-              color={DRAW_COLOR}
-              onComplete={strokeDone}
-              onReject={setError}
-            />
-          )}
-          {drawing && drawInitial && (
-            <RoofBoundaryEditor
-              key={`draw-${drawKey}`}
-              initial={drawInitial}
+          {drawing && (
+            <FreehandPolygonSelector
+              initial={drawStart}
               onChange={setDrawOutline}
+              version={drawKey}
+              isDrawing={placingPoints}
               addPointSignal={addCorner}
               color={DRAW_COLOR}
-              simplify={false}
             />
           )}
         </MapView>
@@ -693,7 +696,7 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
               <Pencil size={15} strokeWidth={1.75} aria-hidden="true" /> Draw an obstacle
             </button>
             <span className="text-xs text-ink-faint">
-              Draw round it freehand if the scan missed it or got its shape wrong.
+              Tap each of its corners if the scan missed it or got its shape wrong.
             </span>
           </div>
         </div>
@@ -703,35 +706,38 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
       {drawing && (
         <div className="space-y-3 rounded-[var(--radius-app)] border border-line bg-paper p-3">
           <p className="text-xs text-ink-soft">
-            {drawInitial
-              ? "Drag the blue corners on the map so the outline fits the obstacle (drag a midpoint to add a corner), then save it and choose what it is."
-              : "Press and drag round the obstacle with your finger or mouse, then lift. You can adjust the corners afterwards."}
+            {placingPoints
+              ? `Tap the map at each corner of the obstacle, in order round it — the line joins your points. ${
+                  pointCount < 3
+                    ? "Place at least 3 points."
+                    : `${pointCount} points placed — press Finish shape when it goes all the way round.`
+                }`
+              : "Drag the blue points on the map so the outline fits the obstacle, then save it and choose what it is."}
           </p>
-          {!drawInitial && (
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="What a drag does on the map">
-              {[
-                { on: true, label: "Draw" },
-                { on: false, label: "Move the map" },
-              ].map((mode) => (
-                <button
-                  key={mode.label}
-                  type="button"
-                  onClick={() => setPenOn(mode.on)}
-                  aria-pressed={penOn === mode.on}
-                  disabled={busy}
-                  className={
-                    "rounded-[var(--radius-app)] border px-3 py-2 text-sm font-medium transition-colors disabled:opacity-60 " +
-                    (penOn === mode.on
-                      ? "border-blue bg-surface-2 text-blue"
-                      : "border-line bg-paper text-ink-soft hover:border-blue hover:text-ink")
-                  }
-                >
-                  {mode.label}
-                </button>
-              ))}
+          {placingPoints && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={finishShape} disabled={busy || pointCount < 3} className="px-5 font-semibold">
+                Finish shape
+              </Button>
+              <button
+                type="button"
+                onClick={undoPoint}
+                disabled={busy || pointCount === 0}
+                className="text-sm font-medium text-blue transition-opacity hover:opacity-80 disabled:opacity-60"
+              >
+                Undo last point
+              </button>
+              <button
+                type="button"
+                onClick={redraw}
+                disabled={busy || pointCount === 0}
+                className="text-sm font-medium text-ink-soft hover:text-ink disabled:opacity-60"
+              >
+                Start over
+              </button>
             </div>
           )}
-          {drawInitial && (
+          {!placingPoints && (
             <>
               <div className="flex flex-wrap items-center gap-3">
                 <Button
@@ -755,7 +761,7 @@ export function ObstacleMarkerClient({ check }: { check: Site }) {
                   disabled={busy}
                   className="text-sm font-medium text-ink-soft hover:text-ink disabled:opacity-60"
                 >
-                  Draw it again
+                  Start over
                 </button>
               </div>
             </>

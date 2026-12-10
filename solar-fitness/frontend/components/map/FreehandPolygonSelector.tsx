@@ -33,8 +33,8 @@ import type { LatLngPoint } from "./RoofBoundaryEditor";
 
 // Brand emerald — matches --brand in app/globals.css. Canvas/Maps drawing
 // needs a real color value, CSS custom properties don't resolve here.
+// The default for the `color` prop (line, fill and points).
 const STROKE = "#1e7a5f";
-const FILL = "#1e7a5f";
 
 // Two clicks this close together almost always mean "the same tap
 // registered twice" (a slightly shaky finger/mouse), not two genuinely
@@ -84,6 +84,7 @@ export function FreehandPolygonSelector({
   version = 0,
   addPointSignal = 0,
   isDrawing,
+  color = STROKE,
 }: {
   /** Starting corners — normally empty ([]), so the customer starts from a
    *  blank map and places every point by clicking. The component doesn't
@@ -102,6 +103,9 @@ export function FreehandPolygonSelector({
    *  adds a point while this is true; flipping it false closes the ring
    *  (last point connects back to the first) without moving any point. */
   isDrawing: boolean;
+  /** Line, fill and point colour (a real colour value, not a CSS variable).
+   *  Defaults to the brand green used when outlining a building. */
+  color?: string;
 }) {
   const map = useMap();
   const pointsRef = useRef<LatLngPoint[]>(initial);
@@ -127,7 +131,7 @@ export function FreehandPolygonSelector({
     if (!map) return;
 
     const commonStyle = {
-      strokeColor: STROKE,
+      strokeColor: color,
       strokeOpacity: 0.95,
       strokeWeight: 2,
       clickable: false,
@@ -150,7 +154,7 @@ export function FreehandPolygonSelector({
         if (!polygon.current) {
           polygon.current = new google.maps.Polygon({
             ...commonStyle,
-            fillColor: FILL,
+            fillColor: color,
             fillOpacity: 0.12,
             editable: false,
             draggable: false,
@@ -197,7 +201,7 @@ export function FreehandPolygonSelector({
             icon: {
               path: google.maps.SymbolPath.CIRCLE,
               scale: 6,
-              fillColor: STROKE,
+              fillColor: color,
               fillOpacity: 1,
               strokeColor: "#ffffff",
               strokeWeight: 1.5,
@@ -259,7 +263,7 @@ export function FreehandPolygonSelector({
     };
     // `initial` is intentionally not a dependency beyond mount/version —
     // rebuilding on every parent render would wipe a drag or a trace in
-    // progress.
+    // progress. `color` is fixed for a given use of this component.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [map, version]);
 
