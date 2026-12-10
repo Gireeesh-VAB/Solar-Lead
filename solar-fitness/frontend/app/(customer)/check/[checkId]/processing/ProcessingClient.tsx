@@ -27,6 +27,12 @@ const STAGES: { key: AssessmentStage; label: string }[] = [
   { key: "finalizing_result", label: "Finalizing your result" },
 ];
 
+// Temporarily OFF: this screen (stock roof footage, step list, "less than a
+// minute") is not shown. While off, this route only starts the assessment
+// and opens the result the moment it's ready, behind a plain spinner.
+// Set to true to bring the full screen back.
+const SHOW_PROCESSING_SCREEN = false;
+
 const fadeUp = {
   hidden: { opacity: 0, y: 14 },
   show: { opacity: 1, y: 0 },
@@ -149,7 +155,13 @@ export function ProcessingClient({ checkId }: { checkId: string }) {
   // actually shown the last step for a moment — never an instant jump the
   // second the backend reports "ok".
   useEffect(() => {
-    if (jobStatus?.status !== "ok" || displayedIndex < STAGES.length - 1) return;
+    if (jobStatus?.status !== "ok") return;
+    // Screen off: nothing to pace through — go straight to the result.
+    if (!SHOW_PROCESSING_SCREEN) {
+      router.replace(`/check/${checkId}/result`);
+      return;
+    }
+    if (displayedIndex < STAGES.length - 1) return;
     const t = setTimeout(() => router.replace(`/check/${checkId}/result`), dwellForStage(STAGES[displayedIndex].key));
     return () => clearTimeout(t);
   }, [jobStatus, displayedIndex, checkId, router]);
@@ -166,6 +178,14 @@ export function ProcessingClient({ checkId }: { checkId: string }) {
             setAttempt((a) => a + 1);
           }}
         />
+      </div>
+    );
+  }
+
+  if (!SHOW_PROCESSING_SCREEN) {
+    return (
+      <div className="flex justify-center py-24" role="status" aria-label="Loading your result">
+        <Loader2 size={28} strokeWidth={1.75} className="animate-spin text-brand" aria-hidden="true" />
       </div>
     );
   }
