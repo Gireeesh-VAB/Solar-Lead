@@ -21,9 +21,9 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
         notificationsHref={undefined}
         settingsHref={undefined}
         profileHref="/profile"
-        userName="Priya Raman"
+        userName="Guest"
         userRole="Homeowner"
-        userInitials="PR"
+        userInitials="G"
         accentVar="var(--brand)"
         navSlot={
           <>

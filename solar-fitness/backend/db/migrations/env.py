@@ -29,6 +29,7 @@ from solarfit.repositories import (  # noqa: F401
     calibration,
     import_jobs,
     installations,
+    login_otps,
     ml_models,
     obstacle_candidates,
     usn_uploads,

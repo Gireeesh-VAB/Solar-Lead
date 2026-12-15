@@ -39,14 +39,73 @@ function toStoredSession(response: AuthResponse): StoredSession {
   };
 }
 
-export async function login(email: string, password: string): Promise<StoredSession> {
-  const response = await apiFetch<AuthResponse>("/app/auth/login", {
-    method: "POST",
-    body: { email, password },
-  });
+/** A new customer account that now waits for the SMS code (backend
+ *  routers/app_auth.py). */
+export interface OtpChallenge {
+  challengeId: string;
+  /** Last 4 digits of the number the code went to; null when the account
+   *  has no phone yet and the customer must give one (sendLoginCode). */
+  phoneHint: string | null;
+  codeSent: boolean;
+  resendInSeconds: number;
+}
+
+type LoginResponse = AuthResponse | (OtpChallenge & { otpRequired: true });
+
+export type LoginResult =
+  | { kind: "session"; session: StoredSession }
+  | { kind: "otp"; challenge: OtpChallenge };
+
+function adoptSession(response: AuthResponse): StoredSession {
   const session = toStoredSession(response);
   setStoredSession(session);
   return session;
+}
+
+function toLoginResult(response: LoginResponse): LoginResult {
+  if ("otpRequired" in response) {
+    const { challengeId, phoneHint, codeSent, resendInSeconds } = response;
+    return { kind: "otp", challenge: { challengeId, phoneHint, codeSent, resendInSeconds } };
+  }
+  return { kind: "session", session: adoptSession(response) };
+}
+
+/** Email and password, signed in straight away. Only a customer who never
+ *  entered their sign-up code gets an OTP challenge, to finish with
+ *  verifyLoginCode(). */
+export async function startLogin(email: string, password: string): Promise<LoginResult> {
+  const response = await apiFetch<LoginResponse>("/app/auth/login", {
+    method: "POST",
+    body: { email, password },
+  });
+  return toLoginResult(response);
+}
+
+/** Sign in where no SMS step can happen (the hidden guest accounts, which
+ *  the backend never asks for a code). */
+export async function login(email: string, password: string): Promise<StoredSession> {
+  const result = await startLogin(email, password);
+  if (result.kind === "otp") throw new Error("This account needs a verification code to sign in.");
+  return result.session;
+}
+
+/** Send the code again, or for the first time to `phone` when the account
+ *  had no number of its own. */
+export async function sendLoginCode(challengeId: string, phone?: string): Promise<OtpChallenge> {
+  const response = await apiFetch<OtpChallenge>("/app/auth/otp/send", {
+    method: "POST",
+    body: { challengeId, phone },
+  });
+  const { phoneHint, codeSent, resendInSeconds } = response;
+  return { challengeId: response.challengeId, phoneHint, codeSent, resendInSeconds };
+}
+
+export async function verifyLoginCode(challengeId: string, code: string): Promise<StoredSession> {
+  const response = await apiFetch<AuthResponse>("/app/auth/otp/verify", {
+    method: "POST",
+    body: { challengeId, code },
+  });
+  return adoptSession(response);
 }
 
 export interface SignupInput {
@@ -56,13 +115,16 @@ export interface SignupInput {
   phone?: string;
 }
 
-export async function signup(input: SignupInput): Promise<StoredSession> {
-  const response = await apiFetch<AuthResponse>("/app/auth/signup", {
+/** Create a customer account. A new customer gets an OTP challenge for the
+ *  number they gave; the account is signed in once verifyLoginCode() passes. */
+export async function startSignup(input: SignupInput): Promise<LoginResult> {
+  const response = await apiFetch<LoginResponse>("/app/auth/signup", {
     method: "POST",
     body: {
       name: input.name,
       email: input.email,
       password: input.password,
+      phone: input.phone,
       // Self-service signup has no company name to offer — ownerOrg is a
       // required free-text field on the backend (it groups paid tenant
       // seats), so an individual consumer gets their own email as a
@@ -71,22 +133,14 @@ export async function signup(input: SignupInput): Promise<StoredSession> {
       ownerOrg: input.email,
     },
   });
-  const session = toStoredSession(response);
-  setStoredSession(session);
+  return toLoginResult(response);
+}
 
-  if (input.phone) {
-    try {
-      await apiFetch("/app/customer/profile", {
-        method: "PATCH",
-        body: { phone: input.phone },
-      });
-    } catch {
-      // Non-fatal — the account and session are already created; the
-      // customer can set their phone later from the profile page.
-    }
-  }
-
-  return session;
+/** Sign up where no SMS step can happen (the hidden guest accounts). */
+export async function signup(input: SignupInput): Promise<StoredSession> {
+  const result = await startSignup(input);
+  if (result.kind === "otp") throw new Error("This account needs a verification code.");
+  return result.session;
 }
 
 // -----------------------------------------------------------------------------
@@ -98,6 +152,43 @@ export async function signup(input: SignupInput): Promise<StoredSession> {
 // -----------------------------------------------------------------------------
 
 const GUEST_KEY = "solarfit.guest";
+// Matches the backend's routers/app_checks.py::_GUEST_EMAIL_SUFFIX.
+const GUEST_EMAIL_SUFFIX = "@guest.goharit.local";
+
+/** Whether `email` is the generated address of a guest account — never shown
+ *  to the visitor, who did not choose it. */
+export function isGuestEmail(email: string): boolean {
+  return email.endsWith(GUEST_EMAIL_SUFFIX);
+}
+
+/** Whether `session` is one of the guest accounts made behind the scenes. */
+export function isGuestSession(session: StoredSession | null): boolean {
+  return !!session && session.role === "customer" && isGuestEmail(session.email);
+}
+
+/** `next` from the page's URL — where to go after logging in — when it is a
+ *  page of this site (never another site: "//host" is refused). */
+export function safeNextPath(): string | null {
+  if (typeof window === "undefined") return null;
+  const next = new URLSearchParams(window.location.search).get("next");
+  return next && next.startsWith("/") && !next.startsWith("//") ? next : null;
+}
+
+/** Just logged in or signed up as `session` while `previous` was a guest
+ *  session: move the guest's checks to this account (the backend checks the
+ *  guest token), and stop signing back in as that guest. Best effort — a
+ *  failure leaves the checks with the guest and does not block the login. */
+export async function adoptGuestChecks(previous: StoredSession | null, session: StoredSession): Promise<void> {
+  if (!previous || !isGuestSession(previous) || session.role !== "customer" || previous.userId === session.userId) {
+    return;
+  }
+  try {
+    await apiFetch("/app/checks/claim-guest", { method: "POST", body: { guestToken: previous.token } });
+    window.localStorage.removeItem(GUEST_KEY);
+  } catch {
+    // The checks stay with the guest account; nothing else depends on this.
+  }
+}
 
 interface GuestCredentials {
   email: string;
@@ -138,7 +229,7 @@ async function createGuestSession(): Promise<StoredSession> {
       // Account gone (e.g. the database was reset) — make a fresh one below.
     }
   }
-  const guest = { email: `guest-${randomHex(8)}@guest.goharit.local`, password: randomHex(16) };
+  const guest = { email: `guest-${randomHex(8)}${GUEST_EMAIL_SUFFIX}`, password: randomHex(16) };
   const session = await signup({ name: "Guest", ...guest });
   writeGuest(guest);
   return session;

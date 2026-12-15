@@ -34,6 +34,9 @@ export function AddressAutocomplete({
   onSelect,
   onUnavailable,
   disabled = false,
+  variant = "field",
+  placeholder = "Search address or area",
+  prepare,
 }: {
   value: string;
   onValueChange: (value: string) => void;
@@ -41,7 +44,19 @@ export function AddressAutocomplete({
   /** Search is down or unconfigured — the caller tells the user to pin by hand. */
   onUnavailable: (message: string) => void;
   disabled?: boolean;
+  /**
+   * "field" draws its own bordered box (the check forms). "hero" renders
+   * only the input, to sit inside a caller-owned pill, and floats the
+   * list under the nearest positioned ancestor — the landing page has
+   * nothing beneath the search bar to push down.
+   */
+  variant?: "field" | "hero";
+  placeholder?: string;
+  /** Awaited before the first lookup — the landing page uses it to make
+   *  sure a visitor with no account yet has a session to search with. */
+  prepare?: () => Promise<void>;
 }) {
+  const hero = variant === "hero";
   const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
   // Whether the user has actively closed the list (Escape, a click away,
   // or a selection). `open` is DERIVED from this and the results, rather
@@ -87,6 +102,8 @@ export function AddressAutocomplete({
       session.current ??= newSessionToken();
       setLoading(true);
       try {
+        await prepare?.();
+        if (controller.signal.aborted) return;
         const found = await suggestAddresses(query, session.current, controller.signal);
         if (controller.signal.aborted) return;
         setSuggestions(found);
@@ -105,7 +122,7 @@ export function AddressAutocomplete({
     }, DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
-  }, [value, onUnavailable]);
+  }, [value, onUnavailable, prepare]);
 
   // Close when the user clicks away, rather than trapping the dropdown open.
   useEffect(() => {
@@ -156,11 +173,17 @@ export function AddressAutocomplete({
   const busy = loading || resolving;
 
   return (
-    <div ref={boxRef} className="relative">
-      <div className="flex items-center gap-2 rounded-[var(--radius-app)] border border-line bg-paper px-3 py-2 focus-within:border-blue">
+    <div ref={boxRef} className={hero ? "min-w-0 flex-1" : "relative"}>
+      <div
+        className={
+          hero
+            ? "flex items-center gap-2"
+            : "flex items-center gap-2 rounded-[var(--radius-app)] border border-line bg-paper px-3 py-2 focus-within:border-blue"
+        }
+      >
         {busy ? (
-          <Loader2 size={15} strokeWidth={1.75} className="animate-spin text-ink-faint" aria-hidden="true" />
-        ) : (
+          <Loader2 size={hero ? 18 : 15} strokeWidth={1.75} className="animate-spin text-ink-faint" aria-hidden="true" />
+        ) : hero ? null : (
           <Search size={15} strokeWidth={1.75} className="text-ink-faint" aria-hidden="true" />
         )}
         <input
@@ -170,13 +193,17 @@ export function AddressAutocomplete({
           onKeyDown={onKeyDown}
           onFocus={() => setDismissed(false)}
           disabled={disabled || resolving}
-          placeholder="Search address or area"
+          placeholder={placeholder}
           autoComplete="off"
           role="combobox"
           aria-expanded={open}
           aria-autocomplete="list"
           aria-controls="address-suggestions"
-          className="w-full bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint disabled:opacity-60"
+          className={
+            hero
+              ? "min-w-0 flex-1 bg-transparent py-2 text-base text-ink outline-none placeholder:text-ink-faint disabled:opacity-60"
+              : "w-full bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint disabled:opacity-60"
+          }
         />
       </div>
 
@@ -189,7 +216,11 @@ export function AddressAutocomplete({
         <ul
           id="address-suggestions"
           role="listbox"
-          className="mt-1 w-full origin-top overflow-hidden rounded-[var(--radius-app)] border border-line bg-paper shadow-[var(--shadow-float)] [animation:dropdown-in_160ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:[animation:none]"
+          className={`origin-top overflow-hidden border border-line bg-paper shadow-[var(--shadow-float)] [animation:dropdown-in_160ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:[animation:none] ${
+            hero
+              ? "absolute inset-x-0 top-full z-30 mt-2 rounded-2xl text-left"
+              : "mt-1 w-full rounded-[var(--radius-app)]"
+          }`}
         >
           {suggestions.map((suggestion, index) => (
             <li key={suggestion.placeId} role="option" aria-selected={index === highlighted}>

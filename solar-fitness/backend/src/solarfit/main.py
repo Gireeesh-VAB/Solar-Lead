@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from solarfit.config import get_settings
 from solarfit.routers import (
+    app_admin_analytics,
     app_admin_engine,
     app_admin_installations,
     app_admin_platform,
@@ -55,6 +56,7 @@ app.include_router(app_auth.router)
 app.include_router(app_sites.router)
 app.include_router(app_imports.router)
 app.include_router(app_admin_platform.router)
+app.include_router(app_admin_analytics.router)
 app.include_router(app_admin_engine.router)
 app.include_router(app_vendor.router)
 app.include_router(app_admin_vendors.router)

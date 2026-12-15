@@ -1,10 +1,15 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { MapPin, Satellite, Calculator, Sun, Zap, Check, Sparkles } from "lucide-react";
+import { AddressAutocomplete } from "@/components/map/AddressAutocomplete";
+import { ensureGuestSession } from "@/lib/api/auth";
 import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
+import { getStoredSession } from "@/lib/auth/session";
+import { savePendingLocation } from "@/lib/maps/pendingLocation";
+import type { GeocodeResult } from "@/lib/maps/geocode";
 
 const stages = [
   { title: "Enter your address", description: "Type your address to begin", icon: MapPin },
@@ -13,19 +18,54 @@ const stages = [
   { title: "3D panel design", description: "Get a rooftop design with optimal panel placement", icon: Sun },
 ];
 
+const CHECK_START = "/check/start";
+
+// Address suggestions are served to signed-in users only (the backend
+// refuses anonymous callers so the Google quota can't be drained). A
+// first-time visitor has no session, so the first lookup quietly gives them
+// a guest one — the same hidden guest account the rest of the app uses; they
+// sign in or sign up properly when they raise an enquiry, and their checks
+// move across (adoptGuestChecks).
+async function ensureSession(): Promise<void> {
+  if (!getStoredSession()) await ensureGuestSession();
+}
+
 export default function HeroSection() {
   const router = useRouter();
   const [address, setAddress] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // A suggestion was chosen: the place is already resolved to a point, so
+  // hand it to the map wizard, which opens with the pin on it.
+  const handleSelect = useCallback(
+    (found: GeocodeResult) => {
+      savePendingLocation({ kind: "point", lat: found.lat, lng: found.lng, formatted: found.formatted });
+      router.push(CHECK_START);
+    },
+    [router]
+  );
+
+  // Only the search being down reaches here; typing and pressing Analyze
+  // still works, the wizard geocodes the text itself.
+  const handleUnavailable = useCallback(
+    () => setNotice("Suggestions aren't available right now — type your address and press Analyze."),
+    []
+  );
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    // Analysis requires an account (see the (customer)/check/new route's
-    // AuthGuard) — there's no mechanism yet to carry the typed address
-    // through signup, so this sends the visitor to sign up rather than
-    // silently dropping what they typed on a dead-end page. While customer
-    // login is on hold (lib/auth/loginHold.ts) it goes straight to the home
-    // page instead, where AuthGuard signs the visitor in as a guest.
-    router.push(CUSTOMER_LOGIN_ON_HOLD ? "/home" : "/signup");
+    const typed = address.trim();
+    const signedIn = !!getStoredSession();
+    if (typed) savePendingLocation({ kind: "text", query: typed });
+    // Starting a check requires an account. A visitor with no session at all
+    // goes to sign up first and is returned to the map afterwards, with what
+    // they typed still there. While customer login is on hold
+    // (lib/auth/loginHold.ts) AuthGuard signs them in as a guest instead.
+    if (signedIn || CUSTOMER_LOGIN_ON_HOLD) {
+      router.push(typed ? CHECK_START : "/home");
+    } else {
+      router.push(typed ? `/signup?next=${encodeURIComponent(CHECK_START)}` : "/signup");
+    }
   }
 
   return (
@@ -60,14 +100,19 @@ export default function HeroSection() {
             </p>
 
             <form onSubmit={handleSubmit} className="mx-auto max-w-xl lg:mx-0">
-              <div className="flex items-center gap-2 rounded-2xl border border-line bg-surface p-2 shadow-[var(--shadow-float)] transition-colors focus-within:border-brand">
+              <div className="relative flex items-center gap-2 rounded-2xl border border-line bg-surface p-2 text-left shadow-[var(--shadow-float)] transition-colors focus-within:border-brand">
                 <MapPin className="ml-2 h-5 w-5 flex-shrink-0 text-ink-faint" />
-                <input
-                  type="text"
+                <AddressAutocomplete
+                  variant="hero"
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onValueChange={(next) => {
+                    setAddress(next);
+                    setNotice(null);
+                  }}
+                  onSelect={handleSelect}
+                  onUnavailable={handleUnavailable}
+                  prepare={ensureSession}
                   placeholder="Enter your address…"
-                  className="min-w-0 flex-1 bg-transparent py-2 text-base text-ink outline-none placeholder:text-ink-faint"
                 />
                 <button
                   type="submit"
@@ -77,10 +122,16 @@ export default function HeroSection() {
                   <Zap className="h-4 w-4" />
                 </button>
               </div>
-              <p className="mt-3 flex items-center justify-center gap-1.5 text-sm text-ink-soft lg:justify-start">
-                <Check className="h-4 w-4 text-good" />
-                Free instant analysis · No credit card required
-              </p>
+              {notice ? (
+                <p role="status" className="mt-3 text-sm text-ink-soft">
+                  {notice}
+                </p>
+              ) : (
+                <p className="mt-3 flex items-center justify-center gap-1.5 text-sm text-ink-soft lg:justify-start">
+                  <Check className="h-4 w-4 text-good" />
+                  Free instant analysis · No credit card required
+                </p>
+              )}
             </form>
           </motion.div>
 

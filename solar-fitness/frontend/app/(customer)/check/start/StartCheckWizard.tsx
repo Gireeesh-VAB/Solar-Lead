@@ -21,7 +21,7 @@
 // building selection) is left in place, unmodified, as a fallback path —
 // this is an addition, not a replacement.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -54,6 +54,7 @@ import {
   reverseGeocode,
   type GeocodeResult,
 } from "@/lib/maps/geocode";
+import { clearPendingLocation, peekPendingLocation } from "@/lib/maps/pendingLocation";
 import { useCreateCheck, useRoofPitchAtPoint } from "@/lib/query/hooks";
 
 type WizardStep = "locate" | "select-building" | "adjust-boundary" | "confirm-building" | "review";
@@ -203,11 +204,22 @@ export function StartCheckWizard() {
   const [step, setStep] = useState<WizardStep>("locate");
 
   // Step 1 — Locate
-  const [address, setAddress] = useState("");
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  //
+  // The landing page's address bar can hand over what the visitor chose or
+  // typed. A chosen suggestion is already a point, so it is simply the
+  // initial state (this component only ever renders on the client, after
+  // AuthGuard). Typed text is geocoded by the effect further down.
+  const [pending] = useState(peekPendingLocation);
+  const pendingPoint = pending?.kind === "point" ? pending : null;
+  const [address, setAddress] = useState(pendingPoint?.formatted ?? (pending?.kind === "text" ? pending.query : ""));
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(
+    pendingPoint ? { lat: pendingPoint.lat, lng: pendingPoint.lng } : null
+  );
   const [locating, setLocating] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [locateNotice, setLocateNotice] = useState<string | null>(null);
+  const [locateNotice, setLocateNotice] = useState<string | null>(
+    pendingPoint?.formatted ? `Found: ${pendingPoint.formatted}` : null
+  );
   // Real roof-plane data for the pinned point — re-fetches automatically
   // whenever `coords` changes (pin drag, map tap, search, current
   // location), no explicit button needed. See RoofPitchCard/
@@ -252,8 +264,8 @@ export function StartCheckWizard() {
     setLocateNotice(found.formatted ? `Found: ${found.formatted}` : null);
   };
 
-  const handleSearch = async () => {
-    const query = address.trim();
+  const handleSearch = async (text?: string) => {
+    const query = (text ?? address).trim();
     if (!query) return;
     setSearching(true);
     setLocateNotice(null);
@@ -272,6 +284,18 @@ export function StartCheckWizard() {
       setSearching(false);
     }
   };
+
+  // Typed on the landing page without picking a suggestion: look it up now,
+  // once. Cleared first so a reload does not repeat it.
+  const textSearched = useRef(false);
+  useEffect(() => {
+    clearPendingLocation();
+    if (pending?.kind !== "text" || textSearched.current) return;
+    textSearched.current = true;
+    void handleSearch(pending.query);
+    // Mount-only by design; `pending` never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleUseCurrentLocation = () => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
@@ -481,7 +505,7 @@ export function StartCheckWizard() {
                     type="button"
                     variant="secondary"
                     className="h-11 w-11 shrink-0 !px-0"
-                    onClick={handleSearch}
+                    onClick={() => void handleSearch()}
                     disabled={searching || !address.trim()}
                     aria-label="Search address"
                   >

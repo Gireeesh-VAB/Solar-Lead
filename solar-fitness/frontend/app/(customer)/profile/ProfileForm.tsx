@@ -7,6 +7,7 @@ import { z } from "zod";
 import { motion } from "framer-motion";
 import { Check, Mail, User as UserIcon } from "lucide-react";
 import { Button, Card } from "@/components/ui/Primitives";
+import { isGuestEmail } from "@/lib/api/auth";
 import { useUpdateCustomerProfile } from "@/lib/query/hooks";
 import type { CustomerProfile } from "@/lib/fixtures/customer";
 import { requiredIndianPhone, sanitizePhoneInput } from "@/lib/validation/phone";
@@ -43,6 +44,9 @@ export function ProfileForm({ profile }: { profile: CustomerProfile }) {
   const updateProfile = useUpdateCustomerProfile();
   const [notify, setNotify] = useState(profile.notifyOnComplete);
   const [saved, setSaved] = useState(false);
+  // A guest's email is generated behind the scenes: not shown anywhere. The
+  // form still carries it unchanged, so saving works the same.
+  const guest = isGuestEmail(profile.email);
   const {
     register,
     handleSubmit,
@@ -92,10 +96,12 @@ export function ProfileForm({ profile }: { profile: CustomerProfile }) {
           {initialsFor(profile.name)}
         </div>
         <h1 className="text-xl font-semibold tracking-tight text-ink">{profile.name}</h1>
-        <p className="mt-1 flex items-center justify-center gap-1.5 text-sm text-ink-soft">
-          <Mail size={13} strokeWidth={1.75} aria-hidden="true" />
-          {profile.email}
-        </p>
+        {!guest && (
+          <p className="mt-1 flex items-center justify-center gap-1.5 text-sm text-ink-soft">
+            <Mail size={13} strokeWidth={1.75} aria-hidden="true" />
+            {profile.email}
+          </p>
+        )}
       </motion.div>
 
       <form onSubmit={onSubmit} className="flex flex-col gap-5" noValidate>
@@ -131,24 +137,26 @@ export function ProfileForm({ profile }: { profile: CustomerProfile }) {
                 </p>
               )}
             </div>
-            <div>
-              <label htmlFor="email" className="mb-1.5 block text-sm font-medium text-ink">
-                Email
-              </label>
-              <input
-                id="email"
-                type="email"
-                autoComplete="email"
-                className={inputClass}
-                aria-invalid={!!errors.email}
-                {...register("email")}
-              />
-              {errors.email && (
-                <p className="mt-1.5 text-xs" style={{ color: "var(--bad)" }}>
-                  {errors.email.message}
-                </p>
-              )}
-            </div>
+            {!guest && (
+              <div>
+                <label htmlFor="email" className="mb-1.5 block text-sm font-medium text-ink">
+                  Email
+                </label>
+                <input
+                  id="email"
+                  type="email"
+                  autoComplete="email"
+                  className={inputClass}
+                  aria-invalid={!!errors.email}
+                  {...register("email")}
+                />
+                {errors.email && (
+                  <p className="mt-1.5 text-xs" style={{ color: "var(--bad)" }}>
+                    {errors.email.message}
+                  </p>
+                )}
+              </div>
+            )}
             <div>
               <label htmlFor="phone" className="mb-1.5 block text-sm font-medium text-ink">
                 Phone
@@ -192,7 +200,8 @@ export function ProfileForm({ profile }: { profile: CustomerProfile }) {
               style={{ background: notify ? "var(--brand)" : "var(--surface-2)" }}
             >
               <span
-                className="absolute top-[2px] h-[24px] w-[24px] rounded-full bg-white shadow transition-transform"
+                // left-0: without it the knob starts from the button's centre and slides outside the track.
+                className="absolute left-0 top-[2px] h-[24px] w-[24px] rounded-full bg-white shadow transition-transform"
                 style={{ transform: notify ? "translateX(22px)" : "translateX(2px)" }}
               />
             </button>

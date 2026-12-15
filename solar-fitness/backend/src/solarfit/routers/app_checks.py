@@ -32,16 +32,18 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import Field
 from pyproj import Transformer
 from shapely.geometry import mapping, shape
 from shapely.geometry.multipolygon import MultiPolygon
 from shapely.ops import unary_union
+import jwt
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from solarfit.auth_users import AuthenticatedUser, current_user
+from solarfit.auth_users import AuthenticatedUser, current_user, decode_access_token
 from solarfit.config import get_settings
 from solarfit.db import get_session
 from solarfit.domain.assessment import Obstacle, ObstacleType
@@ -777,6 +779,10 @@ class SystemSizeOut(_CamelModel):
     savings_share_of_bill: float | None = None
     prices_exclude_gst: bool = True
     options: list[SystemSizeOptionOut] = Field(default_factory=list)
+    # Priced figures for the size asked for with ?kw= (the "Other" box), which
+    # may be outside `options` and even above what the roof holds. None when
+    # no size was asked for.
+    preview: SystemSizeOptionOut | None = None
 
 
 class ChooseSystemSizeRequest(_CamelModel):
@@ -794,7 +800,7 @@ def _annual_consumption_kwh(row) -> float | None:
     return estimate.annual_kwh if estimate else None
 
 
-def _system_size_out(session: Session, site, row) -> SystemSizeOut:
+def _system_size_out(session: Session, site, row, preview_kw: int | None = None) -> SystemSizeOut:
     roof_max_kw: float | None = None
     if site.boundary:
         # The most kWp whole panels reach on the usable roof (not area x
@@ -804,16 +810,30 @@ def _system_size_out(session: Session, site, row) -> SystemSizeOut:
     monthly_bill = pricing.monthly_bill_inr(
         row.monthly_bill_low_inr, row.monthly_bill_high_inr, row.lowest_consumption_kwh, row.highest_consumption_kwh
     )
+    export_tariff = assumptions.get(
+        "export_tariff_inr_per_kwh", financial_config_repo.DEFAULT_ASSUMPTIONS["export_tariff_inr_per_kwh"]
+    )
     advice = system_size.advise(
         site_type=site.site_type,
         annual_consumption_kwh=_annual_consumption_kwh(row),
         budget_inr=row.solar_budget_inr,
         roof_max_kw=roof_max_kw,
-        export_tariff_inr_per_kwh=assumptions.get(
-            "export_tariff_inr_per_kwh", financial_config_repo.DEFAULT_ASSUMPTIONS["export_tariff_inr_per_kwh"]
-        ),
+        export_tariff_inr_per_kwh=export_tariff,
         monthly_bill_inr=monthly_bill,
         roof_type=row.roof_type,
+    )
+    preview = (
+        system_size.option_for(
+            preview_kw,
+            site_type=site.site_type,
+            annual_consumption_kwh=_annual_consumption_kwh(row),
+            budget_inr=row.solar_budget_inr,
+            export_tariff_inr_per_kwh=export_tariff,
+            monthly_bill_inr=monthly_bill,
+            roof_type=row.roof_type,
+        )
+        if preview_kw is not None
+        else None
     )
     return SystemSizeOut(
         recommended_kw=advice.recommended_kw,
@@ -830,6 +850,7 @@ def _system_size_out(session: Session, site, row) -> SystemSizeOut:
         savings_share_of_bill=config_pack.get_savings_share_of_monthly_bill() if monthly_bill is not None else None,
         prices_exclude_gst=bool(config_pack.get_system_pricing().get("prices_exclude_gst")),
         options=[SystemSizeOptionOut(**vars(o)) for o in advice.options],
+        preview=SystemSizeOptionOut(**vars(preview)) if preview is not None else None,
     )
 
 
@@ -838,12 +859,17 @@ def get_check_system_size(
     check_id: str,
     session: Annotated[Session, Depends(get_session)],
     user: Annotated[AuthenticatedUser, Depends(current_user)],
+    kw: Annotated[int | None, Query(ge=1, le=1000)] = None,
 ) -> SystemSizeOut:
     """The recommended system size for this roof, bill and budget, and the
     sizes around it the customer can choose from instead. Database and
-    config-pack figures only: no outside calls."""
+    config-pack figures only: no outside calls.
+
+    `kw` prices one more size, one the customer typed in the "Other" box
+    (a larger system than the roof holds is allowed to be priced: the panel
+    layout is what the roof limits). It comes back as `preview`."""
     site, row = _readable_check_or_404(session, check_id, user)
-    return _system_size_out(session, site, row)
+    return _system_size_out(session, site, row, preview_kw=kw)
 
 
 @router.put("/checks/{check_id}/system-size", response_model=SystemSizeOut)
@@ -859,6 +885,60 @@ def choose_check_system_size(
     row.chosen_system_kw = payload.kw
     session.flush()
     return _system_size_out(session, site, row)
+
+
+#: Email domain of the guest accounts the customer pages create behind the
+#: scenes while customer login is on hold (frontend lib/api/auth.ts).
+_GUEST_EMAIL_SUFFIX = "@guest.goharit.local"
+
+
+class ClaimGuestChecksRequest(_CamelModel):
+    #: The guest account's own bearer token — proof the caller had that session.
+    guest_token: str = Field(min_length=1, max_length=4096)
+
+
+class ClaimGuestChecksOut(_CamelModel):
+    moved: int
+
+
+@router.post("/checks/claim-guest", response_model=ClaimGuestChecksOut)
+def claim_guest_checks(
+    payload: ClaimGuestChecksRequest,
+    session: Annotated[Session, Depends(get_session)],
+    user: Annotated[AuthenticatedUser, Depends(current_user)],
+) -> ClaimGuestChecksOut:
+    """Moves a guest's checks to the customer who has just logged in or
+    signed up — used when a guest raises an enquiry and is asked to log in
+    first, so the enquiry goes out from a real, contactable account.
+
+    The caller proves it held the guest session by sending that session's
+    token, and only a guest account's checks can be moved this way (never a
+    real customer's). Each check's site and its assessments move together."""
+    if user.role != "customer":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a customer account can take over a guest's checks.")
+    try:
+        guest_id = decode_access_token(payload.guest_token).get("sub")
+        guest = users_repo.get_by_id(session, guest_id) if guest_id else None
+    except (jwt.PyJWTError, ValueError):
+        guest = None
+    if guest is None or guest.role != "customer" or not guest.email.endswith(_GUEST_EMAIL_SUFFIX):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "That is not a guest session whose checks can be moved.")
+    if str(guest.id) == user.id:
+        return ClaimGuestChecksOut(moved=0)
+
+    from_org = f"{_INDIVIDUAL_OWNER_ORG_PREFIX}{guest.id}"
+    to_org = _individual_owner_org(user)
+    moved = session.execute(
+        update(repo.SiteRow).where(repo.SiteRow.owner_org == from_org).values(owner_org=to_org)
+    ).rowcount
+    session.execute(
+        update(assessments_repo.AssessmentRow)
+        .where(assessments_repo.AssessmentRow.owner_org == from_org)
+        .values(owner_org=to_org)
+    )
+    session.flush()
+    logger.info("Moved %d guest check(s) from user %s to user %s", moved, guest.id, user.id)
+    return ClaimGuestChecksOut(moved=moved)
 
 
 # How long the API waits for the worker to scan one roof. The models are

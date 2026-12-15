@@ -5,11 +5,12 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { OtpVerification } from "@/components/forms/OtpVerification";
 import { Button } from "@/components/ui/Primitives";
 import { PasswordInput } from "@/components/ui/PasswordInput";
-import { signup } from "@/lib/api/auth";
+import { adoptGuestChecks, safeNextPath, startSignup, type OtpChallenge } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/fetchClient";
-import { ROLE_LANDING, type PortalRole } from "@/lib/auth/session";
+import { getStoredSession, ROLE_LANDING, type PortalRole, type StoredSession } from "@/lib/auth/session";
 import { requiredIndianPhone, sanitizePhoneInput } from "@/lib/validation/phone";
 
 const schema = z.object({
@@ -27,6 +28,10 @@ export function SignupForm() {
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // Set once the details are accepted: the SMS-code step.
+  const [challenge, setChallenge] = useState<OtpChallenge | null>(null);
+  // The session from before signing up (a guest's, when raising an enquiry).
+  const [previous, setPrevious] = useState<StoredSession | null>(null);
   const {
     register,
     handleSubmit,
@@ -37,18 +42,44 @@ export function SignupForm() {
     defaultValues: { name: "", email: "", phone: "", password: "" },
   });
 
+  // A guest sent here to raise an enquiry: their checks move to the new
+  // account, and they go back where they came from.
+  const finishSignup = async (session: StoredSession, before: StoredSession | null) => {
+    await adoptGuestChecks(before, session);
+    const next = session.role === "customer" ? safeNextPath() : null;
+    // replace, not push — see LoginForm's finishLogin for why.
+    router.replace(next ?? ROLE_LANDING[session.role as PortalRole] ?? "/home");
+  };
+
   const onSubmit = handleSubmit(async (values) => {
     setSubmitting(true);
     setFormError(null);
     try {
-      const session = await signup(values);
-      // replace, not push — see LoginForm's own onSubmit for why.
-      router.replace(ROLE_LANDING[session.role as PortalRole] ?? "/home");
+      const before = getStoredSession();
+      const result = await startSignup(values);
+      if (result.kind === "otp") {
+        setPrevious(before);
+        setChallenge(result.challenge);
+        setSubmitting(false);
+        return;
+      }
+      await finishSignup(result.session, before);
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
       setSubmitting(false);
     }
   });
+
+  if (challenge) {
+    return (
+      <OtpVerification
+        initialChallenge={challenge}
+        onVerified={(session) => finishSignup(session, previous)}
+        onCancel={() => setChallenge(null)}
+        backLabel="Change my details"
+      />
+    );
+  }
 
   return (
     <form onSubmit={onSubmit} className="space-y-4" noValidate>

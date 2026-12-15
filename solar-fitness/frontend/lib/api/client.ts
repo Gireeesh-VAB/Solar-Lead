@@ -353,6 +353,41 @@ export async function disputeSubmission(id: string, reason: string): Promise<Ven
 // Super admin portal
 // -----------------------------------------------------------------------------
 
+export interface UserAnalytics {
+  windowDays: number;
+  totals: {
+    registeredCustomers: number;
+    guestVisitors: number;
+    vendorUsers: number;
+    admins: number;
+    newCustomers: number;
+    newGuests: number;
+    activeCustomers: number;
+  };
+  funnel: { visitors: number; ranACheck: number; raisedAnEnquiry: number };
+  dailySignups: { day: string; customers: number; guests: number }[];
+  recentCustomers: {
+    id: string;
+    name: string;
+    email: string;
+    joinedAt: string;
+    lastLoginAt: string | null;
+    checks: number;
+    enquiries: number;
+  }[];
+  recentGuests: {
+    id: string;
+    firstVisitAt: string;
+    lastLoginAt: string | null;
+    checks: number;
+    enquiries: number;
+  }[];
+}
+
+export async function getUserAnalytics(): Promise<UserAnalytics> {
+  return apiFetch("/app/admin/analytics/users");
+}
+
 export interface AdminVendorListParams {
   q?: string;
   verificationStatus?: string;
@@ -1261,10 +1296,14 @@ export interface SystemSize {
   savingsShareOfBill?: number | null;
   pricesExcludeGst?: boolean;
   options: SystemSizeOption[];
+  /** Priced figures for the size asked for with `kw` (the "Other" box); it
+   *  may be above what the roof holds. Absent when no size was asked for. */
+  preview?: SystemSizeOption | null;
 }
 
-export async function getCheckSystemSize(checkId: string): Promise<SystemSize> {
-  return apiFetch(`/app/checks/${checkId}/system-size`);
+/** `kw` also prices one more whole-kW size, returned as `preview`. */
+export async function getCheckSystemSize(checkId: string, kw?: number): Promise<SystemSize> {
+  return apiFetch(`/app/checks/${checkId}/system-size`, { query: { kw } });
 }
 
 /** Save the customer's chosen size (null clears it). */

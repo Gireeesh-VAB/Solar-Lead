@@ -5,11 +5,17 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { OtpVerification } from "@/components/forms/OtpVerification";
 import { Button } from "@/components/ui/Primitives";
 import { PasswordInput } from "@/components/ui/PasswordInput";
-import { login } from "@/lib/api/auth";
+import { adoptGuestChecks, safeNextPath, startLogin, type OtpChallenge } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/fetchClient";
-import { ROLE_LANDING, type PortalRole } from "@/lib/auth/session";
+import {
+  getStoredSession,
+  ROLE_LANDING,
+  type PortalRole,
+  type StoredSession,
+} from "@/lib/auth/session";
 
 const schema = z.object({
   email: z.string().email("Enter a valid work email address."),
@@ -27,6 +33,11 @@ export function LoginForm({
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // Set once a customer's password is accepted: the SMS-code step.
+  const [challenge, setChallenge] = useState<OtpChallenge | null>(null);
+  // The session from before this sign-in (a guest's, when raising an
+  // enquiry), read before startLogin() can replace it.
+  const [previous, setPrevious] = useState<StoredSession | null>(null);
   // Test-credential autofill is a local/dev convenience only — never ship
   // known passwords (even for seeded test accounts) as pre-filled or
   // one-click-fillable values in a production bundle.
@@ -50,20 +61,48 @@ export function LoginForm({
     setValue("password", defaultPassword, { shouldValidate: true });
   };
 
+  // A guest sent here to raise an enquiry: their checks move to this
+  // account once it is signed in, and they go back where they came from.
+  const finishLogin = async (session: StoredSession, before: StoredSession | null) => {
+    await adoptGuestChecks(before, session);
+    const next = session.role === "customer" ? safeNextPath() : null;
+    // replace, not push: leaving a "sign in" entry in history means
+    // browser/Back-button back from the freshly-loaded dashboard lands
+    // an already-authenticated user back on a stale login form.
+    router.replace(next ?? ROLE_LANDING[session.role as PortalRole] ?? "/home");
+  };
+
   const onSubmit = handleSubmit(async (values) => {
     setSubmitting(true);
     setFormError(null);
     try {
-      const session = await login(values.email, values.password);
-      // replace, not push: leaving a "sign in" entry in history means
-      // browser/Back-button back from the freshly-loaded dashboard lands
-      // an already-authenticated user back on a stale login form.
-      router.replace(ROLE_LANDING[session.role as PortalRole] ?? "/home");
+      const before = getStoredSession();
+      const result = await startLogin(values.email, values.password);
+      if (result.kind === "otp") {
+        setPrevious(before);
+        setChallenge(result.challenge);
+        setSubmitting(false);
+        return;
+      }
+      await finishLogin(result.session, before);
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
       setSubmitting(false);
     }
   });
+
+  if (challenge) {
+    return (
+      <OtpVerification
+        initialChallenge={challenge}
+        onVerified={(session) => finishLogin(session, previous)}
+        onCancel={() => {
+          setChallenge(null);
+          setValue("password", "");
+        }}
+      />
+    );
+  }
 
   return (
     <form onSubmit={onSubmit} className="space-y-4" noValidate>

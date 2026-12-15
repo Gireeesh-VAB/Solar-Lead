@@ -250,7 +250,9 @@ export function AdminConfigurationClient() {
                   style={{ background: flag.enabled ? "var(--brand)" : "var(--surface-2)" }}
                 >
                   <span
-                    className="absolute top-0.5 h-5 w-5 rounded-full bg-paper transition-transform"
+                    // left-0: without it the knob starts from the button's centre and slides outside the track.
+                    // bg-white, not bg-paper: paper is near-black in dark mode, so the knob disappears.
+                    className="absolute left-0 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform"
                     style={{ transform: flag.enabled ? "translateX(22px)" : "translateX(2px)" }}
                   />
                 </button>

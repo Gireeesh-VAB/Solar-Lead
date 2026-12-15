@@ -8,7 +8,7 @@
 // data) — no fabricated distance, no contact info before a vendor has
 // actually agreed to the job.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { BadgeCheck, Briefcase, CheckCircle2, Gauge, Loader2, MapPin, Send, ShieldCheck } from "lucide-react";
@@ -16,6 +16,8 @@ import { Button, Card, ErrorState } from "@/components/ui/Primitives";
 import { StarRating } from "@/components/ui/StarRating";
 import { VerdictChip } from "@/components/ui/VerdictChip";
 import { useNearbyVendors, useRaiseEnquiry } from "@/lib/query/hooks";
+import { isGuestSession } from "@/lib/api/auth";
+import { getStoredSession } from "@/lib/auth/session";
 import type { NearbyVendor } from "@/lib/api/client";
 import type { Verdict } from "@/lib/types";
 import { cn, formatKwp } from "@/lib/utils";
@@ -55,6 +57,15 @@ export function EnquiryClient({
   const raiseEnquiry = useRaiseEnquiry(checkId);
   const router = useRouter();
 
+  // An enquiry goes to a vendor, so it needs a real, contactable account: a
+  // guest logs in (or signs up) first, their checks move to that account, and
+  // the login page brings them back here. Only rendered after the customer
+  // layout's AuthGuard, so reading the stored session here is client-side.
+  const guest = isGuestSession(getStoredSession());
+  useEffect(() => {
+    if (guest) router.replace(`/login?next=${encodeURIComponent(`/check/${checkId}/enquiry`)}`);
+  }, [guest, checkId, router]);
+
   const selectedVendor = vendors?.find((v) => v.id === selectedVendorId);
 
   const submit = (vendorId?: string) => {
@@ -72,6 +83,15 @@ export function EnquiryClient({
       }
     );
   };
+
+  if (guest) {
+    return (
+      <p className="flex items-center justify-center gap-2 py-20 text-sm text-ink-soft" role="status">
+        <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+        Log in to send your enquiry to a vendor…
+      </p>
+    );
+  }
 
   if (submitted) {
     return (

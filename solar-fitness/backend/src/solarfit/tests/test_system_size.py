@@ -64,8 +64,9 @@ def test_smaller_budget_wins_over_the_bill():
     assert advice.recommended_kw == 2
     assert advice.limited_by == "budget"
     assert advice.bill_kw == 5 and advice.budget_kw == 2
-    within = {o.kw: o.within_budget for o in advice.options}
-    assert within[2] is True and within[3] is False
+    # Sizes over the budget are not offered at all.
+    assert [o.kw for o in advice.options] == [1, 2]
+    assert all(o.within_budget for o in advice.options)
 
 
 def test_bigger_budget_keeps_the_bill_size():
@@ -85,6 +86,16 @@ def test_budget_alone_sets_the_recommendation():
 def test_budget_too_small_still_recommends_one_kw():
     advice = system_size.advise(site_type=RES, annual_consumption_kwh=None, budget_inr=1000, roof_max_kw=50)
     assert advice.recommended_kw == 1
+    # Nothing fits the budget: just the recommendation, marked over budget.
+    assert [(o.kw, o.within_budget) for o in advice.options] == [(1, False)]
+
+
+def test_a_large_budget_offers_only_sizes_it_covers():
+    budget = 10_00_000
+    advice = system_size.advise(site_type=RES, annual_consumption_kwh=_units_for(12), budget_inr=budget, roof_max_kw=50)
+    offered = [o.kw for o in advice.options]
+    assert offered and all(o.within_budget for o in advice.options)
+    assert system_size.cost_for(max(offered) + 1, RES)[2] > budget  # the next size up would not fit
 
 
 def test_nothing_known_falls_back_to_a_typical_home():

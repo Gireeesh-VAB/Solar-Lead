@@ -8,11 +8,27 @@
 // after subsidy and savings. The parent keeps the selected size and saves
 // it before the assessment, which then lays out panels for that size.
 // Figures come from the server (GET /app/checks/{id}/system-size).
+//
+// The last box, "Other", is for a size that is not offered: the customer
+// types their own kW (say 22, when the roof is recommended 14 and holds 17).
+// The server prices it like the others (`?kw=`). The roof still limits the
+// panel layout, and the box says so when the size is more than the roof holds.
 
-import { useEffect } from "react";
-import { Check, Loader2, Zap } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Loader2, PencilLine, TriangleAlert, Zap } from "lucide-react";
 import type { SystemSize, SystemSizeOption } from "@/lib/api/client";
-import { useCheckSystemSize } from "@/lib/query/hooks";
+import { useCheckSystemSize, useCheckSystemSizePreview } from "@/lib/query/hooks";
+
+// The server's own limit for a typed size (GET/PUT system-size, 1..1000).
+const MIN_OTHER_KW = 1;
+const MAX_OTHER_KW = 1000;
+
+/** The typed text as a size, or null when it is not a whole number the server accepts. */
+function parseOtherKw(text: string): number | null {
+  if (!/^\d+$/.test(text)) return null;
+  const kw = Number(text);
+  return kw >= MIN_OTHER_KW && kw <= MAX_OTHER_KW ? kw : null;
+}
 
 const inr = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 
@@ -58,15 +74,26 @@ export function SystemSizePicker({
 }) {
   const query = useCheckSystemSize(checkId);
   const size = query.data;
+  const offered = size?.options.map((o) => o.kw) ?? [];
 
-  // Start on the saved choice, else the recommendation; and if the roof
-  // shrinks (an obstacle confirmed) so the selection is no longer offered,
-  // fall back the same way.
+  // "Other": opened by its box, or already the case when the saved size is
+  // not one of the boxes. `otherText` is what is typed; null means "show the
+  // current size".
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [otherText, setOtherText] = useState<string | null>(null);
+  const isCustomValue = value !== null && !offered.includes(value);
+  const otherActive = otherOpen || isCustomValue;
+  const text = otherText ?? (isCustomValue ? String(value) : "");
+  const typedKw = parseOtherKw(text);
+  // Only a size with no box of its own needs pricing separately.
+  const previewKw = otherActive && typedKw !== null && !offered.includes(typedKw) ? typedKw : null;
+  const preview = useCheckSystemSizePreview(checkId, previewKw);
+
+  // Start on the saved choice (a typed "Other" size included), else the
+  // recommendation. After that the customer's pick is theirs to change.
   useEffect(() => {
-    if (!size || size.options.length === 0) return;
-    const offered = size.options.map((o) => o.kw);
-    if (value !== null && offered.includes(value)) return;
-    const saved = size.chosenKw !== null && offered.includes(size.chosenKw) ? size.chosenKw : null;
+    if (!size || size.options.length === 0 || value !== null) return;
+    const saved = size.chosenKw !== null && Number.isInteger(size.chosenKw) ? size.chosenKw : null;
     const next = saved ?? size.recommendedKw;
     if (next !== null) onChange(next);
   }, [size, value, onChange]);
@@ -98,7 +125,29 @@ export function SystemSizePicker({
     );
   }
 
-  const selected = size.options.find((o) => o.kw === value) ?? null;
+  const pickBox = (kw: number) => {
+    setOtherOpen(false);
+    setOtherText(null);
+    onChange(kw);
+  };
+
+  const onOtherChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, "").slice(0, String(MAX_OTHER_KW).length);
+    setOtherText(digits);
+    const kw = parseOtherKw(digits);
+    if (kw !== null) onChange(kw);
+  };
+
+  // The figures under the boxes: the box picked, or, for "Other", the
+  // server's pricing of the typed size (ignored while it is for an older one).
+  const customPreview = preview.data?.preview;
+  const selected = otherActive
+    ? (size.options.find((o) => o.kw === value) ?? (customPreview?.kw === value ? customPreview : null))
+    : (size.options.find((o) => o.kw === value) ?? null);
+  const pricing = otherActive && previewKw !== null && selected === null;
+  // More than the roof holds: priced as asked, but the panels stop at the roof.
+  const roofWhole = size.roofMaxKw !== null ? Math.floor(size.roofMaxKw) : null;
+  const overRoof = otherActive && value !== null && roofWhole !== null && value > roofWhole;
 
   return (
     <section className="rounded-[var(--radius-app)] border border-line bg-surface p-4">
@@ -113,10 +162,71 @@ export function SystemSizePicker({
 
       <div className="mt-3 grid grid-cols-3 gap-2" role="radiogroup" aria-label="System size">
         {size.options.map((option) => (
-          <SizeButton key={option.kw} option={option} active={option.kw === value} onPick={() => onChange(option.kw)} />
+          <SizeButton
+            key={option.kw}
+            option={option}
+            active={!otherActive && option.kw === value}
+            onPick={() => pickBox(option.kw)}
+          />
         ))}
+        <OtherButton active={otherActive} kw={otherActive ? typedKw : null} onPick={() => setOtherOpen(true)} />
       </div>
 
+      {otherActive && (
+        <div className="mt-3 rounded-[var(--radius-app)] border border-line bg-paper p-3">
+          <label htmlFor="other-system-kw" className="block text-sm font-medium text-ink">
+            Your own system size
+          </label>
+          <div className="mt-1.5 flex items-center gap-2">
+            <input
+              id="other-system-kw"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              autoFocus
+              placeholder="e.g. 20"
+              value={text}
+              onChange={(event) => onOtherChange(event.target.value)}
+              aria-invalid={text !== "" && typedKw === null}
+              className="w-28 rounded-[var(--radius-app)] border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-blue"
+            />
+            <span className="text-sm text-ink-soft">kW</span>
+          </div>
+          {typedKw === null && (
+            <p className="mt-1.5 text-xs text-ink-soft" role={text !== "" ? "alert" : undefined}>
+              Enter a whole number from {MIN_OTHER_KW} to {MAX_OTHER_KW}.
+              {value !== null ? ` Until then we'll use ${value} kW.` : ""}
+            </p>
+          )}
+          {overRoof && (
+            <p
+              className="mt-2 flex items-start gap-1.5 rounded-[var(--radius-app)] border border-line bg-surface px-2.5 py-2 text-xs leading-relaxed text-ink-soft"
+              role="status"
+            >
+              <TriangleAlert size={13} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+              <span>
+                Your roof fits about {roofWhole} kW of panels. We&apos;ll price {value} kW as you asked, but the
+                panel layout can only cover what fits. Your installer confirms the final size after the site
+                visit.
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+
+      {pricing && (
+        <p className="mt-3 flex items-center gap-2 text-xs text-ink-soft" role="status">
+          <Loader2 size={13} className="animate-spin" aria-hidden="true" /> Working out the cost of {value} kW…
+        </p>
+      )}
+      {otherActive && previewKw !== null && preview.isError && (
+        <p className="mt-3 text-xs text-ink-soft" role="alert">
+          We couldn&apos;t price {previewKw} kW just now.{" "}
+          <button type="button" onClick={() => preview.refetch()} className="font-medium text-blue underline">
+            Try again
+          </button>
+        </p>
+      )}
       {selected && <SizeDetail option={selected} />}
 
       <p className="mt-3 text-xs leading-relaxed text-ink-faint">
@@ -159,6 +269,32 @@ function SizeButton({ option, active, onPick }: { option: SystemSizeOption; acti
           Over budget
         </span>
       ) : null}
+    </button>
+  );
+}
+
+function OtherButton({ active, kw, onPick }: { active: boolean; kw: number | null; onPick: () => void }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={active}
+      onClick={onPick}
+      className="relative flex min-h-16 flex-col items-center justify-center rounded-[var(--radius-app)] border px-1 py-2 text-center transition-colors"
+      style={
+        active
+          ? { borderColor: "var(--good)", background: "var(--good-bg)", boxShadow: "0 0 0 1px var(--good)" }
+          : { borderColor: "var(--line)", background: "var(--paper)" }
+      }
+    >
+      {active && (
+        <Check size={13} strokeWidth={2.5} className="absolute right-1.5 top-1.5" style={{ color: "var(--good)" }} aria-hidden="true" />
+      )}
+      <span className="flex items-center gap-1 text-base font-semibold text-ink">
+        {!active && <PencilLine size={14} strokeWidth={1.75} aria-hidden="true" />}
+        {active && kw !== null ? `${kw} kW` : "Other"}
+      </span>
+      <span className="text-[11px] text-ink-soft">{active ? "Your own size" : "Enter kW"}</span>
     </button>
   );
 }

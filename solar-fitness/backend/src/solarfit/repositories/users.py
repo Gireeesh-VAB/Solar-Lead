@@ -31,6 +31,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from solarfit.db import Base
 
 __all__ = [
+    "STATUS_PENDING_OTP",
     "UserRow",
     "create_user",
     "get_by_email",
@@ -43,6 +44,11 @@ __all__ = [
     "update_password",
     "update_profile",
 ]
+
+
+# A customer who has signed up but not yet entered the SMS code sent to their
+# phone (routers/app_auth.py). No token is issued while an account is like this.
+STATUS_PENDING_OTP = "pending_otp"
 
 
 class UserRow(Base):

@@ -84,6 +84,39 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-insecure-secret-change-in-production"
     jwt_expires_minutes: int = 10080  # 7 days
 
+    # Customer sign-up: a one-time code is sent by SMS to the new account's
+    # phone and must be entered before a token is issued
+    # (routers/app_auth.py). Asked once, at account creation; signing in
+    # later does not ask. Vendor, admin and the hidden guest accounts are
+    # never asked. False turns the step off.
+    customer_login_otp: bool = True
+    # Who sends the code (sms.py). "console" only writes it to the backend
+    # log — the working dev default; set msg91 or twilio anywhere deployed.
+    sms_provider: Literal["console", "msg91", "twilio", "brandebuzz"] = "console"
+    # Put in front of a number typed without "+<country code>".
+    sms_default_country_code: str = "91"
+    msg91_auth_key: str = ""
+    msg91_template_id: str = ""
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    # BrandeBuzz (sms.py). The template is the DLT-registered wording; the
+    # code goes where {#var#} is, and the text must match it exactly or the
+    # operator drops the message.
+    brandebuzz_api_url: str = "http://sms1.brandebuzz.in/API/sms.php"
+    brandebuzz_username: str = ""
+    brandebuzz_password: str = ""
+    brandebuzz_sender_id: str = ""
+    brandebuzz_otp_template_id: str = ""
+    brandebuzz_otp_template: str = "Dear Customer, your OTP for Kolors verification is {#var#} - KOLORS"
+    # The gateway answers "accepted" with a message id before the operator has
+    # looked at the message; a DLT problem (header not registered for the
+    # template, DND...) only shows up in the delivery report a moment later.
+    # Look it up right after sending so a rejected code is reported as a
+    # failure instead of "sent". Best effort: if the lookup itself fails, the
+    # send is still treated as accepted.
+    brandebuzz_check_delivery: bool = True
+
     # Origins the /app/* web frontend is served from — explicit allowlist,
     # never a wildcard, since bearer tokens are involved.
     cors_allowed_origins: list[str] = ["http://localhost:3000"]

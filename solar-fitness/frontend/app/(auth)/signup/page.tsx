@@ -10,7 +10,12 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
 };
 
-export default function SignupPage() {
+export default async function SignupPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  // Kept on the "Sign in" link, so a guest raising an enquiry still comes
+  // back to it (see the enquiry page). Same-site paths only.
+  const { next } = await searchParams;
+  const signInHref =
+    next && next.startsWith("/") && !next.startsWith("//") ? `/login?next=${encodeURIComponent(next)}` : "/login";
   return (
     <main className="relative flex min-h-screen items-center justify-center bg-paper px-4">
       <div className="absolute left-4 top-4">
@@ -27,7 +32,7 @@ export default function SignupPage() {
         <SignupForm />
         <p className="mt-4 text-center text-sm text-ink-soft">
           Already have an account?{" "}
-          <Link href="/login" className="font-medium text-blue hover:underline">
+          <Link href={signInHref} className="font-medium text-blue hover:underline">
             Sign in
           </Link>
         </p>

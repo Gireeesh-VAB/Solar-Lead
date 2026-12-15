@@ -76,6 +76,19 @@ def _allow_header_tenant(monkeypatch):
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _never_send_real_sms(monkeypatch):
+    """backend/.env may name a real SMS gateway (brandebuzz, msg91, twilio).
+    A test that signs a customer in must never text anyone, so tests always
+    run on the log-only "console" sender."""
+    from solarfit.config import get_settings
+
+    monkeypatch.setenv("SMS_PROVIDER", "console")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture
 def make_site():
     """Factory fixture for a Site with sane, overridable defaults — used

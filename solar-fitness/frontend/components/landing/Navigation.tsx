@@ -5,6 +5,7 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { Menu, X, Sun, Leaf } from "lucide-react";
 import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
+import { UserMenu } from "@/components/layout/UserMenu";
 
 // Customer login on hold (lib/auth/loginHold.ts): "Get started" skips the login page.
 const GET_STARTED_HREF = CUSTOMER_LOGIN_ON_HOLD ? "/home" : "/login";
@@ -58,22 +59,26 @@ export default function Navigation() {
             ))}
           </div>
 
-          <Link
-            href={GET_STARTED_HREF}
-            className="hidden items-center gap-1.5 rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-soft lg:inline-flex"
-          >
-            Get started
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link
+              href={GET_STARTED_HREF}
+              className="hidden items-center gap-1.5 rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-soft lg:inline-flex"
+            >
+              Get started
+            </Link>
 
-          <button
-            type="button"
-            onClick={() => setIsMobileMenuOpen((v) => !v)}
-            aria-label={isMobileMenuOpen ? "Close menu" : "Open menu"}
-            aria-expanded={isMobileMenuOpen}
-            className="rounded-lg p-2 text-ink-soft hover:text-ink lg:hidden"
-          >
-            {isMobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-          </button>
+            <UserMenu name="Guest" role="Not signed in" initials="G" profileHref="/profile" accentVar="var(--brand)" />
+
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen((v) => !v)}
+              aria-label={isMobileMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={isMobileMenuOpen}
+              className="rounded-lg p-2 text-ink-soft hover:text-ink lg:hidden"
+            >
+              {isMobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+            </button>
+          </div>
         </div>
       </div>
 

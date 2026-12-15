@@ -11,6 +11,7 @@ import {
   ScrollText,
   Settings,
   ShieldCheck,
+  UserRoundSearch,
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -47,6 +48,7 @@ export const ADMIN_NAV = [
   {
     group: "Insights",
     items: [
+      { href: "/admin/analytics", label: "User analytics", icon: UserRoundSearch },
       { href: "/admin/reports", label: "Reports", icon: FileBarChart },
       { href: "/admin/audit-log", label: "Audit log", icon: ScrollText },
     ],

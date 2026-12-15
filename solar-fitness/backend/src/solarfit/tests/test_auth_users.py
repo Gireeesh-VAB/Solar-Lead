@@ -136,6 +136,18 @@ def test_duplicate_email_raises_integrity_error(db_session):
 # --------------------------------------------------------------------- #
 
 
+@pytest.fixture(autouse=True)
+def _no_signup_code(monkeypatch):
+    """These tests sign up and expect a token at once; the SMS-code step has
+    its own tests (test_login_otp.py)."""
+    from solarfit.config import get_settings
+
+    monkeypatch.setenv("CUSTOMER_LOGIN_OTP", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture
 def client(db_session):
     app.dependency_overrides[get_session] = lambda: db_session

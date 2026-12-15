@@ -87,7 +87,7 @@ def current_user(
 ) -> AuthenticatedUser:
     """The /app/* equivalent of auth.py's current_org() — resolve the
     calling person, or refuse the request. Every /app/* route except
-    /app/auth/login and /app/auth/signup depends on this."""
+    /app/auth/login, /app/auth/signup and /app/auth/otp/* depends on this."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,

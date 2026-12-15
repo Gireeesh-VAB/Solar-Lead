@@ -102,6 +102,41 @@ def monthly_savings(generation_kwh: float, annual_consumption_kwh: float | None,
     return (used * tariff + surplus * export_tariff) / 12
 
 
+def option_for(
+    kw: int,
+    *,
+    site_type: str,
+    annual_consumption_kwh: float | None,
+    budget_inr: float | None,
+    export_tariff_inr_per_kwh: float | None = None,
+    monthly_bill_inr: float | None = None,
+    roof_type: str | None = None,
+    recommended: bool = False,
+) -> SizeOption:
+    """Cost, subsidy, output and savings for ONE size. Used for every size
+    advise() offers, and for a size the customer types in themselves (the
+    "Other" box), so both are priced the same way. No roof or budget limit
+    is applied here: that is the caller's call."""
+    gross, subsidy, net = cost_for(kw, site_type, roof_type)
+    generation = kw * config_pack.get_consumption_offset_assumed_yield()
+    saving = (
+        pricing.monthly_savings_from_bill(monthly_bill_inr)
+        if monthly_bill_inr
+        else monthly_savings(generation, annual_consumption_kwh, export_tariff_inr_per_kwh)
+    )
+    return SizeOption(
+        kw=kw,
+        gross_cost_inr=round(gross),
+        subsidy_inr=round(subsidy),
+        net_cost_inr=round(net),
+        annual_generation_kwh=round(generation),
+        monthly_savings_inr=round(saving),
+        bill_coverage_pct=(round(generation / annual_consumption_kwh * 100) if annual_consumption_kwh else None),
+        within_budget=(net <= budget_inr) if budget_inr else None,
+        recommended=recommended,
+    )
+
+
 def advise(
     *,
     site_type: str,
@@ -154,31 +189,25 @@ def advise(
         top = min(top, roof_whole)
     sizes = range(max(1, recommended - OPTIONS_BELOW), top + 1)
 
-    yield_kwh = config_pack.get_consumption_offset_assumed_yield()
-    options = []
-    for kw in sizes:
-        gross, subsidy, net = cost_for(kw, site_type, roof_type)
-        generation = kw * yield_kwh
-        saving = (
-            pricing.monthly_savings_from_bill(monthly_bill_inr)
-            if monthly_bill_inr
-            else monthly_savings(generation, annual_consumption_kwh, export_tariff_inr_per_kwh)
+    options = [
+        option_for(
+            kw,
+            site_type=site_type,
+            annual_consumption_kwh=annual_consumption_kwh,
+            budget_inr=budget_inr,
+            export_tariff_inr_per_kwh=export_tariff_inr_per_kwh,
+            monthly_bill_inr=monthly_bill_inr,
+            roof_type=roof_type,
+            recommended=kw == recommended,
         )
-        options.append(
-            SizeOption(
-                kw=kw,
-                gross_cost_inr=round(gross),
-                subsidy_inr=round(subsidy),
-                net_cost_inr=round(net),
-                annual_generation_kwh=round(generation),
-                monthly_savings_inr=round(saving),
-                bill_coverage_pct=(
-                    round(generation / annual_consumption_kwh * 100) if annual_consumption_kwh else None
-                ),
-                within_budget=(net <= budget_inr) if budget_inr else None,
-                recommended=kw == recommended,
-            )
-        )
+        for kw in sizes
+    ]
+
+    if budget_inr:
+        # Never offer a size over the customer's budget. When even the
+        # smallest doesn't fit it, keep just the recommended size (shown as
+        # over budget) so there is still something to choose.
+        options = [o for o in options if o.within_budget] or [o for o in options if o.recommended]
 
     return SizeAdvice(
         recommended_kw=recommended,

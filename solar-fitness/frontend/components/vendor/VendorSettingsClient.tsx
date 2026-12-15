@@ -286,7 +286,7 @@ function PasswordSection() {
             variant="secondary"
             onClick={() => {
               logout();
-              router.replace("/login");
+              router.replace("/");
             }}
           >
             <LogOut size={14} strokeWidth={1.75} aria-hidden="true" />

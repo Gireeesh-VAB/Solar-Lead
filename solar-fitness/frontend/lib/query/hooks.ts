@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api/client";
 import type {
   AdminVendorListParams,
@@ -455,6 +455,10 @@ export function usePlatformHealth() {
   return useQuery({ queryKey: ["platform-health"], queryFn: api.getPlatformHealth });
 }
 
+export function useUserAnalytics() {
+  return useQuery({ queryKey: ["user-analytics"], queryFn: api.getUserAnalytics });
+}
+
 export function useRotateApiKey() {
   const qc = useQueryClient();
   return useMutation({
@@ -632,6 +636,20 @@ export function useCheckSystemSize(checkId: string) {
   return useQuery({
     queryKey: ["check", checkId, "system-size"],
     queryFn: () => api.getCheckSystemSize(checkId),
+    retry: 1,
+  });
+}
+
+/** Prices one size the customer typed into the "Other" box, without saving
+ *  it. Only runs for a whole number of kW the server accepts; keeps the
+ *  last answer on screen while the next one loads, so the figures do not
+ *  blink away with every keystroke. */
+export function useCheckSystemSizePreview(checkId: string, kw: number | null) {
+  return useQuery({
+    queryKey: ["check", checkId, "system-size", "preview", kw],
+    queryFn: () => api.getCheckSystemSize(checkId, kw ?? undefined),
+    enabled: kw !== null,
+    placeholderData: keepPreviousData,
     retry: 1,
   });
 }

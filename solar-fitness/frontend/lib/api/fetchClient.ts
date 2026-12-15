@@ -46,7 +46,7 @@ function buildUrl(path: string, query?: Record<string, QueryValue>): string {
 // session expired" (bad credentials) — must not trigger the global
 // clear-and-redirect below, or a failed login attempt would bounce the user
 // away from the login form instead of showing "invalid email or password".
-const AUTH_ENDPOINTS = ["/app/auth/login", "/app/auth/signup"];
+const AUTH_ENDPOINTS = ["/app/auth/login", "/app/auth/signup", "/app/auth/otp/"];
 
 function handleUnauthorized(path: string): void {
   if (AUTH_ENDPOINTS.some((endpoint) => path.startsWith(endpoint))) return;

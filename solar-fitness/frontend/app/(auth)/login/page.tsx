@@ -1,10 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Sun, ShieldCheck, HardHat } from "lucide-react";
 import { LoginForm } from "@/components/forms/LoginForm";
 import { BackButton } from "@/components/ui/BackButton";
+import { safeNextPath } from "@/lib/api/auth";
+
+// `next` never changes while the page is open, so there is nothing to subscribe to.
+const subscribeNothing = () => () => {};
 
 type Portal = "customer" | "vendor" | "admin";
 
@@ -49,6 +53,10 @@ export default function LoginPage() {
   const [portal, setPortal] = useState<Portal>("customer");
   const active = PORTALS[portal];
   const Icon = active.icon;
+  // Where a customer goes after logging in, e.g. back to the enquiry they
+  // were raising as a guest (see the enquiry page). Read on the client only.
+  const next = useSyncExternalStore(subscribeNothing, safeNextPath, () => null);
+  const forEnquiry = !!next && next.endsWith("/enquiry");
 
   return (
     <main className="relative flex min-h-screen items-center justify-center bg-paper px-4">
@@ -87,6 +95,12 @@ export default function LoginPage() {
           ))}
         </div>
 
+        {portal === "customer" && forEnquiry && (
+          <p className="mb-4 rounded-[var(--radius-app)] border border-line bg-paper px-3 py-2 text-sm text-ink-soft">
+            Log in or sign up to send your enquiry to a vendor. Your checks come with you.
+          </p>
+        )}
+
         <LoginForm
           key={portal}
           defaultEmail={active.defaultEmail}
@@ -96,7 +110,10 @@ export default function LoginPage() {
         {portal === "customer" && (
           <p className="mt-4 text-center text-sm text-ink-soft">
             New here?{" "}
-            <Link href="/signup" className="font-medium text-blue hover:underline">
+            <Link
+              href={next ? `/signup?next=${encodeURIComponent(next)}` : "/signup"}
+              className="font-medium text-blue hover:underline"
+            >
               Sign up
             </Link>
           </p>

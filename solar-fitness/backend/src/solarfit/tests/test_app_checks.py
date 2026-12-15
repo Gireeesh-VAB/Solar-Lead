@@ -704,6 +704,44 @@ def test_system_size_from_units_only_turns_them_into_a_bill(client, make_auth_he
     assert out["billKw"] == 4
 
 
+def test_system_size_preview_prices_a_size_the_customer_typed_in(client, make_auth_header):
+    """The "Other" box: a size outside the offered boxes, and even above what
+    the roof holds, is still priced (the panel layout is what the roof limits)."""
+    headers = make_auth_header(role="customer", owner_org=None)
+    body = _new_check_body(monthlyBillLowInr=1500, monthlyBillHighInr=2100, solarBudgetInr=1_000_000)
+    check_id = client.post("/app/checks", json=body, headers=headers).json()["id"]
+    url = f"/app/checks/{check_id}/system-size"
+
+    plain = client.get(url, headers=headers).json()
+    assert plain["preview"] is None
+
+    # Same figures as the matching box when it is one of the offered sizes
+    # (the preview is never flagged "recommended": it is the customer's own).
+    three_box = next(o for o in plain["options"] if o["kw"] == 3)
+    three_preview = client.get(url, params={"kw": 3}, headers=headers).json()["preview"]
+    assert three_preview == {**three_box, "recommended": False}
+
+    huge = client.get(url, params={"kw": 500}, headers=headers).json()
+    # (The size is priced whatever the roof holds; the test roof is large, so
+    # this does not depend on roofMaxKw.)
+    assert huge["preview"]["kw"] == 500
+    assert huge["preview"]["grossCostInr"] > three_box["grossCostInr"]
+    assert huge["preview"]["netCostInr"] > 0
+    assert huge["preview"]["annualGenerationKwh"] > three_box["annualGenerationKwh"]
+    # 500 kW is over the ₹10 lakh budget, and says so.
+    assert huge["preview"]["withinBudget"] is False
+    # The offered boxes are unchanged by asking.
+    assert huge["options"] == plain["options"]
+
+
+@pytest.mark.parametrize("kw", [0, -3, 1001, "abc", "2.5"])
+def test_system_size_preview_rejects_an_impossible_size(client, make_auth_header, kw):
+    headers = make_auth_header(role="customer", owner_org=None)
+    check_id = client.post("/app/checks", json=_new_check_body(), headers=headers).json()["id"]
+    response = client.get(f"/app/checks/{check_id}/system-size", params={"kw": kw}, headers=headers)
+    assert response.status_code == 422
+
+
 def test_choosing_a_system_size_is_saved_and_can_be_cleared(client, make_auth_header, db_session):
     from uuid import UUID
 
