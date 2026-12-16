@@ -149,6 +149,8 @@ interface Props {
   onMarqueeSelect?: (panelIds: string[], additive: boolean) => void;
   /** Free-hand multi-panel drag (Phase 2B): fires once, on drop, with every dragged panel's id and the uniform (dx,dy) roof-local-meter delta they all moved by — preserves relative positions trivially since every panel gets the same delta. The page applies snap/validation/persistence, same division of responsibility as onMoveObstacle. */
   onMovePanels?: (panelIds: string[], dx: number, dy: number) => void;
+  /** While panels are dragged, answers where the group may actually be, given where it last was and where the pointer would put it (both as the (dx,dy) it has moved from its start). Without it a drag goes wherever the pointer does. */
+  limitPanelMove?: (panelIds: string[], last: { dx: number; dy: number }, target: { dx: number; dy: number }) => { dx: number; dy: number };
   /** Lets panels be dragged (reported through onMovePanels) even when `readOnly` — for a view where moving panels is the one edit allowed. */
   panelsMovable?: boolean;
   /** Highlights every panel belonging to this structure (Sprint 3) — the page resolves clicks on a structure's own panels into a structure selection, not an individual one. */
@@ -4020,6 +4022,7 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
     onSelectPanel,
     onMarqueeSelect,
     onMovePanels,
+    limitPanelMove,
     panelsMovable = false,
     selectedStructureId,
     structures,
@@ -4398,6 +4401,10 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
    * (dx,dy) delta for the whole group.
    */
   const [panelDrag, setPanelDrag] = useState<{ ids: string[]; startX: number; startY: number; x: number; y: number } | null>(null);
+  const panelDragRef = useRef(panelDrag);
+  useLayoutEffect(() => {
+    panelDragRef.current = panelDrag;
+  });
   const beginPanelDrag = (anchorId: string, x: number, y: number) => {
     // A panel on a table structure drags with its whole structure — rails/legs/foundations can't be left behind.
     const anchorStructureId = panels.find((p) => p.id === anchorId)?.structure_id;
@@ -4412,13 +4419,13 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
   useEffect(() => {
     if (!panelDrag) return;
     const handleUp = () => {
-      setPanelDrag((current) => {
-        if (current) {
-          const movedM = Math.hypot(current.x - current.startX, current.y - current.startY);
-          if (movedM > 0.05) onMovePanels?.(current.ids, current.x - current.startX, current.y - current.startY);
-        }
-        return null;
-      });
+      // Reported once, here: a state updater can run twice (React Strict Mode), which saved the move twice.
+      const current = panelDragRef.current;
+      setPanelDrag(null);
+      if (current) {
+        const movedM = Math.hypot(current.x - current.startX, current.y - current.startY);
+        if (movedM > 0.05) onMovePanels?.(current.ids, current.x - current.startX, current.y - current.startY);
+      }
     };
     window.addEventListener('pointerup', handleUp);
     return () => window.removeEventListener('pointerup', handleUp);
@@ -5616,7 +5623,15 @@ const RoofDesigner3D = forwardRef<RoofDesigner3DHandle, Props>(function RoofDesi
               }
               onRoofPointerMove={(pos) => {
                 if (obstacleDrag) setObstacleDrag((prev) => (prev ? { ...prev, x: pos.x, y: pos.y } : prev));
-                if (panelDrag) setPanelDrag((prev) => (prev ? { ...prev, x: pos.x, y: pos.y } : prev));
+                if (panelDrag) {
+                  setPanelDrag((prev) => {
+                    if (!prev) return prev;
+                    const target = { dx: pos.x - prev.startX, dy: pos.y - prev.startY };
+                    // The panels stop at the roof edge, an obstacle or another panel instead of following the pointer there.
+                    const allowed = limitPanelMove ? limitPanelMove(prev.ids, { dx: prev.x - prev.startX, dy: prev.y - prev.startY }, target) : target;
+                    return { ...prev, x: prev.startX + allowed.dx, y: prev.startY + allowed.dy };
+                  });
+                }
                 if (inverterDrag) setInverterDrag((prev) => (prev ? { ...prev, x: pos.x, y: pos.y } : prev));
                 if (obstacleDrag || panelDrag || inverterDrag || resizeDrag) {
                   // Mid-drag the readout would only be a distraction (and a per-move scan of every cell) — hide it.

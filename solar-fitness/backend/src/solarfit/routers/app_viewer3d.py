@@ -73,6 +73,11 @@ class ViewerContextOut(_CamelModel):
     panel_watts: float | None = None
     #: Height of a racked panel's low edge above the roof.
     rack_front_leg_m: float | None = None
+    #: Where panels may stand: the roof less its edge setback and less every
+    #: obstacle. Polygons, each a list of rings (the outline first, then any
+    #: holes). The same area a moved panel is held to (move_panels), so the
+    #: 3D view can stop a panel at the edge instead of waiting to be refused.
+    usable_area: list[list[list[PointOut]]] = Field(default_factory=list)
 
 
 class BuildingHeightOut(_CamelModel):
@@ -94,6 +99,27 @@ def _points(ring) -> list[PointOut]:
     return [PointOut(lng=lng, lat=lat) for lng, lat in ring]
 
 
+def _usable_area(site, assessment) -> list[list[list[PointOut]]]:
+    """The area panels may stand on (see ViewerContextOut.usable_area); empty
+    when it cannot be worked out, which only means the view will not stop a
+    panel early — a move is still checked when it is saved."""
+    try:
+        usable_site = site.model_copy(update={"boundary": assessment.boundary}) if assessment.boundary else site
+        roof = compute_usable_roof(usable_site)
+    except ValueError:
+        return []
+    if roof.polygon_metric is None:
+        return []
+    to_wgs84 = Transformer.from_crs(f"EPSG:{roof.epsg}", "EPSG:4326", always_xy=True).transform
+    shape = shapely_transform(to_wgs84, roof.polygon_metric)
+    polygons = [shape] if shape.geom_type == "Polygon" else list(getattr(shape, "geoms", []))
+    return [
+        [_points(polygon.exterior.coords), *(_points(hole.coords) for hole in polygon.interiors)]
+        for polygon in polygons
+        if polygon.geom_type == "Polygon" and not polygon.is_empty
+    ]
+
+
 @router.get("/checks/{check_id}/viewer-context", response_model=ViewerContextOut)
 def get_viewer_context(
     check_id: str,
@@ -105,6 +131,7 @@ def get_viewer_context(
     assessment, ring = _boundary_of(session, check_id, user)
     if assessment is None:
         return ViewerContextOut(status="no_data", reason="No assessment has run for this check yet")
+    site, _row = _readable_check_or_404(session, check_id, user)
 
     heights = config_pack.get_obstacle_heights_m()
     default_height = config_pack.get_obstacle_default_height_m()
@@ -145,6 +172,7 @@ def get_viewer_context(
         panels=panels,
         panel_watts=layout.get("panelWatts"),
         rack_front_leg_m=config_pack.get_rack_front_leg_m(),
+        usable_area=_usable_area(site, assessment),
     )
 
 

@@ -8,6 +8,7 @@ import RoofDesigner3D, { SatelliteFetcherContext, type SatelliteFetcher } from "
 import type { IrradianceAnalysis, ShadeTimeline } from "./vab/types";
 import { getSatelliteImage } from "./api";
 import type { ViewerModel } from "./adapter/toViewerModel";
+import type { PanelMoveLimiter } from "./panelGeometry";
 
 const NOTHING_SELECTED: string[] = [];
 
@@ -20,6 +21,7 @@ export default function VabViewer({
   loadShadeTimeline,
   shadeTimelineKey,
   onMovePanels,
+  limitPanelMove,
 }: {
   checkId: string;
   model: ViewerModel;
@@ -30,6 +32,8 @@ export default function VabViewer({
   shadeTimelineKey: string;
   /** A panel was dragged: its id and the (dx, dy) metres east/north it moved. */
   onMovePanels?: (panelIds: string[], dx: number, dy: number) => void;
+  /** Keeps a panel being dragged where it may stand (see panelGeometry.ts). */
+  limitPanelMove?: PanelMoveLimiter;
 }) {
   const fetchSatellite = useCallback<SatelliteFetcher>(
     ({ lat, lng, zoom }) => getSatelliteImage(checkId, { lat, lng, zoom }),
@@ -52,6 +56,7 @@ export default function VabViewer({
         selectedObstacleIds={NOTHING_SELECTED}
         panelsMovable={!!onMovePanels}
         onMovePanels={onMovePanels}
+        limitPanelMove={limitPanelMove}
         heightPx={440}
         irradianceAnalysis={heatmap}
         heatMapVisible={showHeatmap}

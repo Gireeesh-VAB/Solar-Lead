@@ -10,6 +10,7 @@ import { Loader2 } from "lucide-react";
 import { getDayTimeline, getRoofHeatmap } from "@/components/shadow-analysis/api";
 import { PARAPET_HEIGHT_M, toViewerHeatmap, toViewerModel, toViewerTimeline } from "./adapter/toViewerModel";
 import { getBuildingHeight, getViewerContext, movePanels, type ViewerContext } from "./api";
+import { buildPanelMoveLimiter } from "./panelLimits";
 import { polygonCentroidLatLng, toLatLng, toLocalMeters } from "./vab/geo";
 import { ViewerBoundary } from "./ViewerBoundary";
 
@@ -77,6 +78,8 @@ function Viewer({ checkId, fallback }: { checkId: string; fallback: ReactNode })
     return toViewerModel(context.data, height.data?.heightM ?? TYPICAL_HEIGHT_M);
   }, [context.data, height.data, height.isLoading]);
   const analysis = useMemo(() => (heatmap.data ? toViewerHeatmap(heatmap.data) : null), [heatmap.data]);
+  // Stops a dragged panel at the roof edge, an obstacle or another panel.
+  const limitPanelMove = useMemo(() => (context.data ? buildPanelMoveLimiter(context.data) : undefined), [context.data]);
   const loadShadeTimeline = useCallback(
     (month: number) => getDayTimeline(checkId, midMonth(month)).then(toViewerTimeline),
     [checkId],
@@ -195,6 +198,7 @@ function Viewer({ checkId, fallback }: { checkId: string; fallback: ReactNode })
           loadShadeTimeline={loadShadeTimeline}
           shadeTimelineKey={shadeTimelineKey}
           onMovePanels={handleMovePanels}
+          limitPanelMove={limitPanelMove}
         />
       </div>
 

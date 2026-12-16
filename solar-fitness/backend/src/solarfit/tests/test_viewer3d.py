@@ -137,6 +137,39 @@ def test_viewer_context_gives_outline_obstacle_heights_and_panels(client, auth, 
     assert body["rackFrontLegM"] == config_pack.get_rack_front_leg_m()
 
 
+def test_viewer_context_gives_the_area_panels_may_stand_on(client, auth, check_id):
+    first, second = _assessed({"status": "ok", "panels": []})
+    with first, second:
+        body = client.get(f"/app/checks/{check_id}/viewer-context", headers=auth).json()
+
+    (polygon,) = body["usableArea"]
+    (outline,) = polygon  # no obstacle: just the outline, no holes
+    lngs = [point["lng"] for point in outline]
+    lats = [point["lat"] for point in outline]
+    # Smaller than the roof: the edge setback is taken off every side.
+    assert LNG < min(lngs) and max(lngs) < LNG + 0.0001
+    assert LAT < min(lats) and max(lats) < LAT + 0.0001
+
+
+def test_the_usable_area_has_a_hole_for_an_obstacle(client, auth, check_id):
+    from pyproj import Transformer
+    from shapely.geometry import Polygon
+    from shapely.ops import transform as shapely_transform
+
+    to_utm = Transformer.from_crs("EPSG:4326", "EPSG:32644", always_xy=True).transform
+    outline = shapely_transform(to_utm, Polygon(ROOF["coordinates"][0])).buffer(-0.5)
+    with_hole = SimpleNamespace(polygon_metric=outline.difference(outline.centroid.buffer(1.0)), epsg=32644)
+
+    first, second = _assessed({"status": "ok", "panels": []})
+    with first, second, patch("solarfit.routers.app_viewer3d.compute_usable_roof", return_value=with_hole):
+        body = client.get(f"/app/checks/{check_id}/viewer-context", headers=auth).json()
+
+    (polygon,) = body["usableArea"]
+    assert len(polygon) == 2  # the outline and the hole
+    hole = polygon[1]
+    assert sum(p["lat"] for p in hole) / len(hole) == pytest.approx(LAT + 0.00005, abs=2e-5)
+
+
 # ---------------------------------------------------------------------------
 # Moving panels in the 3D view (PATCH /checks/{id}/panels)
 # ---------------------------------------------------------------------------

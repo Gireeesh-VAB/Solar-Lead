@@ -5,7 +5,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ChevronDown, LogIn, LogOut, Settings, User } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { isGuestSession, logout } from "@/lib/api/auth";
+import { ensureGuestSession, isGuestSession, logout } from "@/lib/api/auth";
+import { CUSTOMER_LOGIN_ON_HOLD } from "@/lib/auth/loginHold";
 import { getStoredSession } from "@/lib/auth/session";
 
 type UserMenuProps = {
@@ -84,10 +85,26 @@ export function UserMenu({
     };
   }, []);
 
-  const signOut = () => {
+  const signOut = async () => {
     setOpen(false);
+    const wasCustomer = getStoredSession()?.role === "customer";
     logout();
+    // Show the signed-out state right away. On the landing page the push
+    // below goes nowhere (already at "/"), so nothing else would redraw this.
+    setIdentity({ name: "Guest", role: "Not signed in", initials: "G", signedIn: false, hasSession: false });
+    // A customer carries on as a guest, as any new visitor does while login is
+    // on hold (lib/auth/loginHold.ts). Vendors and admins just leave.
+    if (wasCustomer && CUSTOMER_LOGIN_ON_HOLD) {
+      try {
+        await ensureGuestSession();
+        setIdentity((current) => ({ ...current, hasSession: true }));
+      } catch {
+        // No guest account this time; one is made on the next visit to an app page.
+      }
+    }
     router.push("/");
+    // Server-rendered parts read the session cookie, which just changed.
+    router.refresh();
   };
 
   return (
@@ -116,7 +133,7 @@ export function UserMenu({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-[calc(100%+6px)] z-20 w-56 rounded-[var(--radius-app)] border border-line bg-paper py-1 shadow-[var(--shadow-float)]"
+          className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 rounded-[var(--radius-app)] border border-line bg-paper py-1 shadow-[var(--shadow-float)]"
         >
           <div className="border-b border-line px-3 py-2">
             <p className="text-sm font-medium text-ink">{name}</p>

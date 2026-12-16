@@ -18,6 +18,8 @@ export interface ViewerContext {
   panelWatts: number | null;
   /** Height of a racked panel's low edge above the roof. */
   rackFrontLegM: number | null;
+  /** Where panels may stand: polygons, each a list of rings (outline first, then holes). */
+  usableArea: { lat: number; lng: number }[][][];
 }
 
 export interface BuildingHeight {
